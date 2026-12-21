@@ -205,7 +205,7 @@ fn a_moment_is_read_where_it_names_an_instant_after_the_server_s_never() {
         serde_json::from_str::<Dated>(json)
             .ok()
             .and_then(|dated| dated.at)
-            .map(|at| at.seconds())
+            .map(lemonfiber_ports::Instant::seconds)
     };
     assert_eq!(
         read(r#"{"at":"1970-01-02T00:00:00.0000000Z"}"#),
