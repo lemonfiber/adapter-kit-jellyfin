@@ -6,6 +6,7 @@ pub mod client;
 pub mod credential;
 pub mod item;
 pub mod library;
+pub mod playing;
 mod sessions;
 
 #[cfg(test)]
