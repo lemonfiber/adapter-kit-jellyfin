@@ -59,3 +59,15 @@ pub(crate) fn header<'r>(
         .find(|(named, _)| named == name)
         .map(|(_, value)| value.as_str())
 }
+
+impl crate::recounting::Recounted for Spoken {
+    fn entries(start: usize, most: usize) -> String {
+        format!("/System/ActivityLog/Entries?StartIndex={start}&Limit={most}")
+    }
+
+    fn told(activity: &crate::recounting::Activity) -> bool {
+        ["Warn", "Error", "Fatal"].contains(&activity.severity.as_str())
+            && activity.user.as_deref().is_none_or(str::is_empty)
+            && !activity.kind.starts_with("user.")
+    }
+}
