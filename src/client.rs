@@ -26,16 +26,16 @@ pub const ADAPTER_DEVICE: &str = "lemonfiber";
 /// What one server of the family says in words of its own.
 pub trait Dialect: Send + Sync + 'static {
     /// What every failure is blamed on.
-    const SERVICE: &'static str;
+    const SERVICE: &str;
 
     /// The server as its project names it, in what a refusal says.
-    const NAME: &'static str;
+    const NAME: &str;
 
     /// The header a sign-in names its client and device in.
-    const SIGNING_IN_HEADER: &'static str;
+    const SIGNING_IN_HEADER: &str;
 
     /// The header a session's token is carried in.
-    const TOKEN_HEADER: &'static str;
+    const TOKEN_HEADER: &str;
 
     /// What a sign-in from `device` says in [`Dialect::SIGNING_IN_HEADER`].
     fn signing_in(device: &str) -> String;

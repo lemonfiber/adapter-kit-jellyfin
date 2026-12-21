@@ -16,10 +16,10 @@ pub(crate) const SIGNED_IN_AGAIN: &str = r#"{"AccessToken":"token-2","User":{"Id
 pub(crate) struct Spoken;
 
 impl Dialect for Spoken {
-    const SERVICE: &'static str = "spoken";
-    const NAME: &'static str = "Spoken";
-    const SIGNING_IN_HEADER: &'static str = "X-Signing-In";
-    const TOKEN_HEADER: &'static str = "X-Token";
+    const SERVICE: &str = "spoken";
+    const NAME: &str = "Spoken";
+    const SIGNING_IN_HEADER: &str = "X-Signing-In";
+    const TOKEN_HEADER: &str = "X-Token";
 
     fn signing_in(device: &str) -> String {
         format!("device={device}")
