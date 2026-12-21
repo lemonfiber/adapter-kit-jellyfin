@@ -1,0 +1,29 @@
+[package]
+name = "adapter-kit-jellyfin"
+version = "0.19.2"
+edition = "2021"
+rust-version = "1.95"
+repository = "https://github.com/lemonfiber/adapter-kit-jellyfin"
+authors = ["NightWorks.io"]
+license-file = "LICENSE"
+description = "What lemonfiber's Jellyfin and Emby adapters share"
+publish = false
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+pedantic = { level = "warn", priority = -1 }
+duration_suboptimal_units = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
