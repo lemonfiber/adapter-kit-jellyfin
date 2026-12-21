@@ -207,8 +207,11 @@ async fn a_cursor_the_server_no_longer_holds_or_cannot_be_read_is_not_held() {
 async fn a_server_that_cannot_be_read_is_answered_with_its_failure() {
     let unreadable = Fake::by_path(vec![
         ("/Users/AuthenticateByName", Answer::reply(200, SIGNED_IN)),
-        ("/Items?", Answer::reply(200, "[]")),
-        ("/System/ActivityLog/Entries", Answer::reply(200, "[]")),
+        ("/Items?", Answer::reply(200, "not json")),
+        (
+            "/System/ActivityLog/Entries",
+            Answer::reply(200, "not json"),
+        ),
     ]);
     let held = server(&unreadable);
     assert!(matches!(newest(&held).await, Err(Failure::Refused { .. })));

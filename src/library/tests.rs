@@ -52,7 +52,7 @@ async fn a_kind_the_server_files_nothing_under_is_never_held_and_never_asked() {
 async fn a_library_that_cannot_be_read_is_refused() {
     let fake = Fake::in_turn(vec![
         Answer::reply(200, SIGNED_IN),
-        Answer::reply(200, "[]"),
+        Answer::reply(200, "not json"),
     ]);
     assert!(matches!(
         has_item(&server(&fake), TitleKind::Tv, "x").await,

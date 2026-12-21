@@ -138,7 +138,10 @@ async fn a_session_the_server_no_longer_takes_is_opened_again_once() {
 async fn a_sign_in_refused_opening_nothing_or_naming_no_account_is_refused() {
     for (answer, said) in [
         (Answer::reply(400, "bad"), "HTTP 400: bad"),
-        (Answer::reply(200, "[]"), "the sign-in was not accepted"),
+        (
+            Answer::reply(200, "not json"),
+            "the sign-in was not accepted",
+        ),
         (
             Answer::reply(200, r#"{"AccessToken":"","User":{"Id":"admin-1"}}"#),
             "the sign-in opened no session",
