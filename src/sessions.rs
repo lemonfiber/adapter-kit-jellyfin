@@ -11,23 +11,25 @@ type Key = (String, Vec<u8>);
 
 /// The sessions a client holds, by the credential that opened each.
 #[derive(Debug, Default)]
-pub(crate) struct Sessions(Mutex<BTreeMap<Key, Opened>>);
+pub(crate) struct Sessions {
+    held: Mutex<BTreeMap<Key, Opened>>,
+    signing_in: tokio::sync::Mutex<()>,
+}
 
 impl Sessions {
+    /// The one turn to sign in, held until what this answers is dropped.
+    pub(crate) async fn signing_in(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.signing_in.lock().await
+    }
+
     pub(crate) fn held(&self, credential: &Credential) -> Option<Opened> {
-        self.0.lock().ok()?.get(&filed(credential)).cloned()
+        self.held.lock().ok()?.get(&filed(credential)).cloned()
     }
 
     pub(crate) fn keep(&self, credential: &Credential, opened: &Opened) {
-        if let Ok(mut held) = self.0.lock() {
+        if let Ok(mut held) = self.held.lock() {
             held.clear();
             held.insert(filed(credential), opened.clone());
-        }
-    }
-
-    pub(crate) fn forget(&self, credential: &Credential) {
-        if let Ok(mut held) = self.0.lock() {
-            held.remove(&filed(credential));
         }
     }
 }
