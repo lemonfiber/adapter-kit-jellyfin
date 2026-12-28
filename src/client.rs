@@ -23,6 +23,10 @@ pub const PUBLIC_INFO: &str = "/System/Info/Public";
 /// The device the adapter signs its administrator in as.
 pub const ADAPTER_DEVICE: &str = "lemonfiber";
 
+/// The device an adapter sets its administrator up and changes its password as, so that
+/// signing in for it ends no session [`ADAPTER_DEVICE`] holds, and the other way around.
+pub const SETUP_DEVICE: &str = "lemonfiber-setup";
+
 /// The answers that refuse the session a request carried.
 const REFUSED: [u16; 2] = [401, 403];
 
