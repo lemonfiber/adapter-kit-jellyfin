@@ -23,6 +23,13 @@ pub const PUBLIC_INFO: &str = "/System/Info/Public";
 /// The device the adapter signs its administrator in as.
 pub const ADAPTER_DEVICE: &str = "lemonfiber";
 
+/// The device an adapter sets its administrator up and changes its password as, so that
+/// signing in for it ends no session [`ADAPTER_DEVICE`] holds, and the other way around.
+pub const SETUP_DEVICE: &str = "lemonfiber-setup";
+
+/// The answers that refuse the session a request carried.
+const REFUSED: [u16; 2] = [401, 403];
+
 /// What one server of the family says in words of its own.
 pub trait Dialect: Send + Sync + 'static {
     /// What every failure is blamed on.
@@ -180,19 +187,42 @@ impl<D: Dialect> Server<D> {
         body: Option<String>,
     ) -> Result<Response, Failure> {
         let credential = self.credential()?;
-        if let Some(held) = self.sessions.held(&credential) {
-            let request = self.request(method, &path(&held.user), body.clone());
-            let response = self
-                .endpoint
-                .send(&Self::carried(&request, &held.token))
-                .await?;
-            if !matches!(response.status, 401 | 403) {
-                return Ok(response);
-            }
-            self.sessions.forget(&credential);
+        let session = self.session(&credential, None).await?;
+        let response = self.asked_as(&session, method, &path, body.clone()).await?;
+        if !REFUSED.contains(&response.status) {
+            return Ok(response);
         }
-        let session = self.signed_in(&credential, ADAPTER_DEVICE).await?;
-        self.sessions.keep(&credential, &session);
+        let session = self.session(&credential, Some(&session.token)).await?;
+        self.asked_as(&session, method, &path, body).await
+    }
+
+    /// The session held for `credential`, or the one a sign-in opens where none is held but
+    /// the one `refused` names. Only one caller signs in at a time, since a server that takes
+    /// a second sign-in from one device ends the session of the first.
+    async fn session(
+        &self,
+        credential: &Credential,
+        refused: Option<&str>,
+    ) -> Result<Opened, Failure> {
+        let _signing_in = self.sessions.signing_in().await;
+        if let Some(held) = self.sessions.held(credential) {
+            if refused != Some(held.token.as_str()) {
+                return Ok(held);
+            }
+        }
+        let session = self.signed_in(credential, ADAPTER_DEVICE).await?;
+        self.sessions.keep(credential, &session);
+        Ok(session)
+    }
+
+    /// The path `path` names for the account of `session`, asked as that account.
+    async fn asked_as(
+        &self,
+        session: &Opened,
+        method: Method,
+        path: &(impl Fn(&str) -> String + Send + Sync),
+        body: Option<String>,
+    ) -> Result<Response, Failure> {
         let request = self.request(method, &path(&session.user), body);
         self.endpoint
             .send(&Self::carried(&request, &session.token))

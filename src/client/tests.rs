@@ -1,13 +1,14 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use lemonfiber_fixtures::http::{Answer, Fake};
-use lemonfiber_ports::http::Method;
+use lemonfiber_ports::http::{Http, Method, Request, Response, Unreachable};
 use lemonfiber_ports::media::Kind;
 use lemonfiber_ports::service::Failure;
 
 use super::{item_type, moment, Server, ADAPTER_DEVICE, PUBLIC_INFO, SIGN_IN};
 use crate::credential::{Credential, Holding};
-use crate::testing::{header, server, Spoken, BASE, SIGNED_IN, SIGNED_IN_AGAIN};
+use crate::testing::{administrator, header, server, Spoken, BASE, SIGNED_IN, SIGNED_IN_AGAIN};
 
 struct Nothing;
 
@@ -132,6 +133,69 @@ async fn a_session_the_server_no_longer_takes_is_opened_again_once() {
         Some("token=token-2")
     );
     assert_eq!(last.and_then(|request| request.body).as_deref(), Some("{}"));
+}
+
+/// A server that logs an account's earlier session out when it signs in again from the
+/// same device, answering each request only after every other one had a turn.
+#[derive(Default)]
+struct OneSession(Mutex<usize>);
+
+#[async_trait]
+impl Http for OneSession {
+    async fn send(&self, request: &Request) -> Result<Response, Unreachable> {
+        tokio::task::yield_now().await;
+        let mut opened = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (status, body) = if request.url.ends_with(SIGN_IN) {
+            *opened += 1;
+            let session = format!(r#"{{"AccessToken":"{opened}","User":{{"Id":"admin-1"}}}}"#);
+            (200, session)
+        } else if header(request, "X-Token") == Some(format!("token={opened}").as_str()) {
+            (200, "[]".to_owned())
+        } else {
+            (401, String::new())
+        };
+        Ok(Response {
+            status,
+            headers: Vec::new(),
+            body,
+        })
+    }
+}
+
+#[tokio::test]
+async fn two_callers_at_once_share_one_sign_in() {
+    let http = Arc::new(OneSession::default());
+    let client = Server::<Spoken>::new(Arc::clone(&http) as _, BASE, administrator());
+    let (one, other) = tokio::join!(
+        client.as_admin(Method::Get, "/Library", None),
+        client.as_admin(Method::Get, "/Sessions", None),
+    );
+    assert_eq!(one.ok().map(|response| response.status), Some(200));
+    assert_eq!(other.ok().map(|response| response.status), Some(200));
+    assert_eq!(*http.0.lock().unwrap_or_else(PoisonError::into_inner), 1);
+}
+
+#[tokio::test]
+async fn a_session_refused_straight_after_its_sign_in_is_opened_again_once() {
+    let fake = Fake::in_turn(vec![
+        Answer::reply(200, SIGNED_IN),
+        Answer::reply(401, ""),
+        Answer::reply(200, SIGNED_IN_AGAIN),
+        Answer::reply(200, "[]"),
+    ]);
+    let answered = server(&fake).as_admin(Method::Get, "/Library", None).await;
+    assert_eq!(answered.ok().map(|response| response.status), Some(200));
+    assert_eq!(fake.requests().len(), 4);
+
+    let shut = Fake::in_turn(vec![
+        Answer::reply(200, SIGNED_IN),
+        Answer::reply(401, ""),
+        Answer::reply(200, SIGNED_IN_AGAIN),
+        Answer::reply(401, ""),
+    ]);
+    let refused = server(&shut).as_admin(Method::Get, "/Library", None).await;
+    assert_eq!(refused.ok().map(|response| response.status), Some(401));
+    assert_eq!(shut.requests().len(), 4);
 }
 
 #[tokio::test]

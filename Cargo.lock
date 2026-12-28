@@ -6,6 +6,7 @@ version = 4
 name = "adapter-kit-jellyfin"
 version = "0.19.2"
 dependencies = [
+ "async-trait",
  "lemonfiber-adapter-kit",
  "lemonfiber-contract",
  "lemonfiber-fixtures",
