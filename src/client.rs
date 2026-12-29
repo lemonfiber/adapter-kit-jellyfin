@@ -234,12 +234,14 @@ impl<D: Dialect> Server<D> {
     /// # Errors
     ///
     /// Where the sign-in is refused, opens no session, names no account the server could
-    /// hold, or nothing answers.
+    /// hold, or nothing answers; and where another server answers than the one the credential
+    /// is for, which is sent nothing.
     pub async fn signed_in(
         &self,
         credential: &Credential,
         device: &str,
     ) -> Result<Opened, Failure> {
+        self.is_the_one_held_for().await?;
         let body =
             serde_json::json!({ "Username": credential.username, "Pw": credential.password })
                 .to_string();
@@ -266,6 +268,48 @@ impl<D: Dialect> Server<D> {
         })
     }
 
+    /// The id of the server the credential is for, where lemonfiber does not run that server.
+    ///
+    /// # Errors
+    ///
+    /// A refusal saying why it could not be read.
+    pub fn held_for(&self) -> Result<Option<String>, Failure> {
+        self.held.server().map_err(|why| {
+            self.endpoint.refused(&format!(
+                "which {} to sign in to is not known: {why}",
+                D::NAME
+            ))
+        })
+    }
+
+    /// Find that the server answering is the one the credential is for, where it is for one
+    /// server alone. It is asked for its public information, which carries no credential.
+    ///
+    /// # Errors
+    ///
+    /// Where another server or none answers, which nothing may sign in to.
+    pub async fn is_the_one_held_for(&self) -> Result<(), Failure> {
+        let Some(held) = self.held_for()? else {
+            return Ok(());
+        };
+        let response = self
+            .endpoint
+            .send(&self.request(Method::Get, PUBLIC_INFO, None))
+            .await?;
+        let told: Told = self
+            .endpoint
+            .decode(&response, "the public information could not be read")?;
+        if told.id == held {
+            Ok(())
+        } else {
+            Err(self.endpoint.refused(&format!(
+                "another {} answers here than the one lemonfiber was connected to, so nothing \
+                 was signed in to",
+                D::NAME
+            )))
+        }
+    }
+
     /// A value the server could not hold, named by `what`.
     #[must_use]
     pub fn misshapen(&self, what: &str) -> Failure {
@@ -281,6 +325,13 @@ impl<D: Dialect> Server<D> {
             detail: detail.to_owned(),
         }
     }
+}
+
+/// What a server tells anybody of itself.
+#[derive(Deserialize)]
+struct Told {
+    #[serde(rename = "Id", default)]
+    id: String,
 }
 
 #[derive(Deserialize)]

@@ -1,6 +1,7 @@
 //! The credential an adapter signs in to its server with, as lemonfiber writes it into
 //! the adapter's configuration directory.
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +10,10 @@ use lemonfiber_contract::adapter::UPSTREAM_FILE;
 const USERNAME: &str = "username";
 
 const PASSWORD: &str = "password";
+
+/// The part naming the id of the server the credential is for, where lemonfiber does not run
+/// that server.
+const SERVER: &str = "server";
 
 /// An account on the server and its password.
 #[derive(Clone, PartialEq, Eq)]
@@ -36,6 +41,15 @@ pub trait Holding: Send + Sync {
     ///
     /// Why no credential is held, in words that name no part of one.
     fn credential(&self) -> Result<Credential, String>;
+
+    /// The id the server tells itself apart by, where a sign-in goes to that server alone.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be read, in words that name no part of a credential.
+    fn server(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
 }
 
 impl Holding for Credential {
@@ -55,17 +69,26 @@ impl Upstream {
     pub fn in_directory(configuration: &Path) -> Self {
         Self(configuration.to_path_buf())
     }
-}
 
-impl Holding for Upstream {
-    fn credential(&self) -> Result<Credential, String> {
-        let mut parts = lemonfiber_adapter_kit::upstream_in(&self.0).map_err(|why| {
+    /// Every part lemonfiber wrote, by its name.
+    fn parts(&self) -> Result<BTreeMap<String, String>, String> {
+        lemonfiber_adapter_kit::upstream_in(&self.0).map_err(|why| {
             if why.kind() == ErrorKind::InvalidData {
                 format!("{UPSTREAM_FILE} is not an object of named strings")
             } else {
                 format!("{UPSTREAM_FILE} could not be read: {why}")
             }
-        })?;
+        })
+    }
+}
+
+impl Holding for Upstream {
+    fn server(&self) -> Result<Option<String>, String> {
+        Ok(self.parts()?.remove(SERVER).filter(|id| !id.is_empty()))
+    }
+
+    fn credential(&self) -> Result<Credential, String> {
+        let mut parts = self.parts()?;
         let named = |name: &str| format!("{UPSTREAM_FILE} names no {name}");
         Ok(Credential {
             username: parts

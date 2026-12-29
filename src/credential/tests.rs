@@ -118,3 +118,26 @@ fn a_file_that_cannot_be_read_is_refused_by_name() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn the_server_a_credential_is_for_is_read_where_lemonfiber_names_one() {
+    let dir = directory("server");
+    let read = |written: &str| {
+        let _ = std::fs::write(dir.join(UPSTREAM_FILE), written);
+        Upstream::in_directory(&dir).server()
+    };
+
+    assert_eq!(read(r#"{"username":"admin","password":""}"#), Ok(None));
+    assert_eq!(read(r#"{"server":""}"#), Ok(None));
+    assert_eq!(read(r#"{"server":"4815"}"#), Ok(Some("4815".to_owned())));
+    assert!(read("[]").is_err());
+    assert_eq!(administrator_names_no_server(), Ok(None));
+}
+
+fn administrator_names_no_server() -> Result<Option<String>, String> {
+    Credential {
+        username: "admin".to_owned(),
+        password: a_password(),
+    }
+    .server()
+}

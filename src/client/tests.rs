@@ -231,6 +231,81 @@ async fn a_sign_in_refused_opening_nothing_or_naming_no_account_is_refused() {
     ));
 }
 
+/// A credential for the one server that tells itself apart by `the-one`.
+struct ForOne(Result<&'static str, &'static str>);
+
+impl Holding for ForOne {
+    fn credential(&self) -> Result<Credential, String> {
+        administrator().credential()
+    }
+
+    fn server(&self) -> Result<Option<String>, String> {
+        self.0.map(|id| Some(id.to_owned())).map_err(str::to_owned)
+    }
+}
+
+/// The urls asked of `fake` by a sign-in with a credential for the server `held` names, and
+/// what it was refused with.
+async fn signing_in_to(fake: &Arc<Fake>, held: ForOne) -> (Vec<String>, Option<Failure>) {
+    let client = Server::<Spoken>::new(Arc::clone(fake) as Arc<dyn Http>, BASE, Arc::new(held));
+    let refused = client.as_admin(Method::Get, "/Users", None).await.err();
+    let asked = fake.requests().into_iter().map(|one| one.url).collect();
+    (asked, refused)
+}
+
+#[tokio::test]
+async fn a_credential_for_one_server_is_sent_once_that_server_answers() {
+    let fake = Fake::in_turn(vec![
+        Answer::reply(200, r#"{"Id":"the-one"}"#),
+        Answer::reply(200, SIGNED_IN),
+        Answer::reply(200, "[]"),
+    ]);
+    let (asked, refused) = signing_in_to(&fake, ForOne(Ok("the-one"))).await;
+    assert!(refused.is_none());
+    assert_eq!(
+        asked,
+        [
+            format!("{BASE}{PUBLIC_INFO}"),
+            format!("{BASE}{SIGN_IN}"),
+            format!("{BASE}/Users")
+        ]
+    );
+    assert!(fake
+        .requests()
+        .first()
+        .is_some_and(|one| one.headers.is_empty() && one.body.is_none()));
+}
+
+#[tokio::test]
+async fn another_server_or_one_that_does_not_say_is_signed_in_to_by_nothing() {
+    for answer in [
+        Answer::reply(200, r#"{"Id":"another"}"#),
+        Answer::reply(200, "{}"),
+        Answer::reply(503, "starting"),
+        Answer::unreached("refused"),
+    ] {
+        let fake = Fake::in_turn(vec![answer]);
+        let (asked, refused) = signing_in_to(&fake, ForOne(Ok("the-one"))).await;
+        assert!(refused.is_some());
+        assert_eq!(asked, [format!("{BASE}{PUBLIC_INFO}")]);
+    }
+    let fake = Fake::silent();
+    let held = |held| {
+        Server::<Spoken>::new(
+            Arc::clone(&fake) as Arc<dyn Http>,
+            BASE,
+            Arc::new(ForOne(held)),
+        )
+        .held_for()
+    };
+    assert_eq!(held(Ok("the-one")).ok(), Some(Some("the-one".to_owned())));
+    assert_eq!(server(&fake).held_for().ok(), Some(None));
+    assert!(held(Err("unreadable")).is_err());
+    let (asked, refused) = signing_in_to(&fake, ForOne(Err("unreadable"))).await;
+    assert!(refused.is_some_and(|why| why.to_string().contains("unreadable")));
+    assert_eq!(asked, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn with_no_credential_held_nothing_is_asked() {
     let fake = Fake::silent();
