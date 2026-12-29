@@ -301,8 +301,24 @@ async fn an_account_shut_meanwhile_is_left_as_it_is() {
     assert_eq!(notes.read(), Ok(None));
 }
 
-/// A try that was cut off is settled before the next one and at the start; while it cannot be,
-/// nobody is tried.
+/// An account that is gone by the time its count is put back is left at that.
+#[tokio::test]
+async fn an_account_gone_meanwhile_has_no_count_to_put_back() {
+    let (client, held, _, _kept) = house("opening-gone-meanwhile", Counting::at(2, 5));
+    let stood = Noted {
+        id: "nobody".to_owned(),
+        count: 2,
+    };
+    let unclear = super::Answered::Unclear("its sign-in answered 500".to_owned());
+
+    let back = client.counted_back(&stood, &unclear).await;
+
+    assert!(back.is_ok());
+    assert_eq!(now(&held), (2, false));
+}
+
+/// A try that was cut off is settled before the next one and at the start, where it is
+/// asked again until it is; while it cannot be, nobody is tried.
 #[tokio::test]
 async fn a_try_that_was_cut_off_is_settled_before_anything_else() {
     let counting = Counting {
@@ -326,12 +342,17 @@ async fn a_try_that_was_cut_off_is_settled_before_anything_else() {
         held.writes = more;
         held.tried
     };
-    assert_eq!(writes(usize::MAX), 1);
 
-    client
-        .settling(&notes, std::time::Duration::from_millis(1))
-        .await;
+    let moment = std::time::Duration::from_millis;
+    let (tried, ()) = tokio::join!(
+        async {
+            tokio::time::sleep(moment(20)).await;
+            writes(usize::MAX)
+        },
+        client.settling(&notes, moment(1)),
+    );
 
+    assert_eq!(tried, 1);
     assert_eq!(now(&held), (3, false));
     assert_eq!(client.settled(&notes).await, Ok(()));
 }
