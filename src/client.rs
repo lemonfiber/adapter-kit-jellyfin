@@ -268,6 +268,20 @@ impl<D: Dialect> Server<D> {
         })
     }
 
+    /// The id of the server the credential is for, where lemonfiber does not run that server.
+    ///
+    /// # Errors
+    ///
+    /// A refusal saying why it could not be read.
+    pub fn held_for(&self) -> Result<Option<String>, Failure> {
+        self.held.server().map_err(|why| {
+            self.endpoint.refused(&format!(
+                "which {} to sign in to is not known: {why}",
+                D::NAME
+            ))
+        })
+    }
+
     /// Find that the server answering is the one the credential is for, where it is for one
     /// server alone. It is asked for its public information, which carries no credential.
     ///
@@ -275,13 +289,7 @@ impl<D: Dialect> Server<D> {
     ///
     /// Where another server or none answers, which nothing may sign in to.
     pub async fn is_the_one_held_for(&self) -> Result<(), Failure> {
-        let held = self.held.server().map_err(|why| {
-            self.endpoint.refused(&format!(
-                "which {} to sign in to is not known: {why}",
-                D::NAME
-            ))
-        })?;
-        let Some(held) = held else {
+        let Some(held) = self.held_for()? else {
             return Ok(());
         };
         let response = self
