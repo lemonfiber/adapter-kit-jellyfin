@@ -44,7 +44,8 @@ impl Holding for Credential {
     }
 }
 
-/// The credential lemonfiber wrote into one configuration directory.
+/// The credential lemonfiber wrote into one configuration directory, whose password is empty
+/// only where it wrote an empty one.
 #[derive(Debug, Clone)]
 pub struct Upstream(PathBuf);
 
@@ -65,15 +66,13 @@ impl Holding for Upstream {
                 format!("{UPSTREAM_FILE} could not be read: {why}")
             }
         })?;
-        let mut part = |name: &str| {
-            parts
-                .remove(name)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| format!("{UPSTREAM_FILE} names no {name}"))
-        };
+        let named = |name: &str| format!("{UPSTREAM_FILE} names no {name}");
         Ok(Credential {
-            username: part(USERNAME)?,
-            password: part(PASSWORD)?,
+            username: parts
+                .remove(USERNAME)
+                .filter(|username| !username.is_empty())
+                .ok_or_else(|| named(USERNAME))?,
+            password: parts.remove(PASSWORD).ok_or_else(|| named(PASSWORD))?,
         })
     }
 }
