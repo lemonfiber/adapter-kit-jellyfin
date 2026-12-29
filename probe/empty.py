@@ -79,9 +79,23 @@ status, _ = opens("")
 held("an empty password is refused after the first setup", status in (401, 403), status)
 
 status, said = server(f"/Users/{who}/Password", {"ResetPassword": True}, token)
-print("password taken off by hand:", status, said)
-if opens("")[0] != 200:
-    print("another way:", server(f"/Users/{who}/Password", {"CurrentPw": HELD, "NewPw": ""}, token))
+held("the server refuses to take an administrator's password off", status == 400, (status, said))
+status, said = server("/Users/New", {"Name": "second", "Password": "a-second-test-password"}, token)
+second = said["Id"]
+print("second made:", status)
+print("its password:", server(f"/Users/{second}/Password", {"NewPw": "a-second-test-password"}, token)[0])
+
+
+def ruled(whose, by, **fields):
+    policy = server(f"/Users/{whose}", token=by)[1]["Policy"]
+    return server(f"/Users/{whose}/Policy", {**policy, **fields}, by)
+
+
+print("second administers:", ruled(second, token, IsAdministrator=True))
+other = server("/Users/AuthenticateByName", {"Username": "second", "Pw": "a-second-test-password"}, device="second")[1]["AccessToken"]
+print("own loses the role:", ruled(who, other, IsAdministrator=False))
+print("own loses its password:", server(f"/Users/{who}/Password", {"ResetPassword": True}, other))
+print("own has the role again:", ruled(who, other, IsAdministrator=True))
 held("the account opens without a password now", opens("")[0] == 200)
 held("the held password is refused now", opens(HELD)[0] in (401, 403))
 
@@ -100,7 +114,8 @@ handed(username=OWN)
 status, said = asked("replace_admin_password", replacement=HELD)
 held("a missing password stays refused", status != 200, (status, said))
 held("and leaves the account as it was", opens("")[0] == 200)
-stands = opens("", device="left-open")[1]["AccessToken"]
+left = opens("", device="left-open")[1]
+stands = left["AccessToken"] if isinstance(left, dict) else None
 handed(username=OWN, password="")
 status, said = asked("replace_admin_password", replacement=HELD)
 held("with an empty one written down, the held one is put in force", status == 200, (status, said))
