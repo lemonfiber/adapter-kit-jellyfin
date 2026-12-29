@@ -65,11 +65,12 @@ fn a_file_that_is_not_an_object_of_strings_is_refused_without_quoting_it() {
 }
 
 #[test]
-fn an_empty_or_missing_part_is_no_credential_and_is_named() {
-    let dir = directory("empty");
+fn a_part_that_is_missing_and_an_empty_name_are_no_credential_and_are_named() {
+    let dir = directory("missing-part");
     for (written, missing) in [
-        (r#"{"username":"admin","password":""}"#, "password"),
-        (r#"{"password":"x"}"#, "username"),
+        (r#"{"username":"admin"}"#, "password"),
+        (r#"{"password":""}"#, "username"),
+        (r#"{"username":"","password":"x"}"#, "username"),
     ] {
         let _ = std::fs::write(dir.join(UPSTREAM_FILE), written);
         assert_eq!(
@@ -77,6 +78,22 @@ fn an_empty_or_missing_part_is_no_credential_and_is_named() {
             Err(format!("upstream.json names no {missing}"))
         );
     }
+}
+
+#[test]
+fn a_password_written_down_as_empty_is_the_password_of_an_account_without_one() {
+    let dir = directory("empty-password");
+    let _ = std::fs::write(
+        dir.join(UPSTREAM_FILE),
+        r#"{"username":"admin","password":""}"#,
+    );
+    assert_eq!(
+        Upstream::in_directory(&dir).credential(),
+        Ok(Credential {
+            username: "admin".to_owned(),
+            password: String::new(),
+        })
+    );
 }
 
 #[test]
