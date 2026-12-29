@@ -261,7 +261,7 @@ async fn a_credential_for_one_server_is_sent_once_that_server_answers() {
         Answer::reply(200, "[]"),
     ]);
     let (asked, refused) = signing_in_to(&fake, ForOne(Ok("the-one"))).await;
-    assert_eq!(refused, None);
+    assert!(refused.is_none());
     assert_eq!(
         asked,
         [
@@ -298,8 +298,8 @@ async fn another_server_or_one_that_does_not_say_is_signed_in_to_by_nothing() {
         )
         .held_for()
     };
-    assert_eq!(held(Ok("the-one")), Ok(Some("the-one".to_owned())));
-    assert_eq!(server(&fake).held_for(), Ok(None));
+    assert_eq!(held(Ok("the-one")).ok(), Some(Some("the-one".to_owned())));
+    assert_eq!(server(&fake).held_for().ok(), Some(None));
     assert!(held(Err("unreadable")).is_err());
     let (asked, refused) = signing_in_to(&fake, ForOne(Err("unreadable"))).await;
     assert!(refused.is_some_and(|why| why.to_string().contains("unreadable")));
