@@ -1,0 +1,47 @@
+name: probe-empty-password
+on:
+  push:
+    branches: ['probe/empty-password*']
+permissions:
+  contents: read
+concurrency:
+  group: probe-empty-password
+  cancel-in-progress: true
+jobs:
+  given:
+    name: ${{ matrix.server }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {server: jellyfin-10, part: jellyfin, at: 6d3a4c437ef8e2ec30216c4eb6f7d38a96433076, image: 'docker.io/jellyfin/jellyfin@sha256:aefb67e6a7ff1debdd154a78a7bbb780fd0c873d8639210a7f6a2016ad2b35db'}
+          - {server: jellyfin-12, part: jellyfin, at: 59e8e4704fc77a1b1524077d624e172f07d808ab, image: 'docker.io/jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771'}
+          - {server: emby, part: emby, at: 4e48213275e1929e7eec2f4f0558761c99f6578b, image: 'docker.io/emby/embyserver@sha256:71bbeb6916beea15ccd81c4ea85de0b5e83bce3ee8584dc66a313aef16df3a09'}
+    env:
+      PART: ${{ matrix.part }}
+      AT: ${{ matrix.at }}
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        with:
+          toolchain: stable
+      - name: The adapter as it is and with this kit
+        run: |
+          set -euo pipefail
+          git init -q /tmp/plugin
+          git -C /tmp/plugin fetch -q --depth 1 "https://github.com/lemonfiber-plugins/${PART}.git" "${AT}"
+          git -C /tmp/plugin checkout -q FETCH_HEAD
+          cd /tmp/plugin
+          cargo build --locked --bin "${PART}-adapter"
+          cp "target/debug/${PART}-adapter" /tmp/adapter-before
+          sed -i -E 's#adapter-kit-jellyfin = \{ git = "[^"]+", rev = "[0-9a-f]+"#adapter-kit-jellyfin = { path = "'"${GITHUB_WORKSPACE}"'"#' Cargo.toml
+          grep -n 'adapter-kit-jellyfin' Cargo.toml
+          cargo build --bin "${PART}-adapter"
+          cp "target/debug/${PART}-adapter" /tmp/adapter-after
+      - name: An account without a password is given one
+        run: python3 -u probe/empty.py
