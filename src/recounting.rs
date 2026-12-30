@@ -6,6 +6,7 @@ use lemonfiber_adapter_kit::recounting::Entry;
 use lemonfiber_ports::http::Method;
 use lemonfiber_ports::media::Kind;
 use lemonfiber_ports::service::{Event, Failure, Happened};
+use lemonfiber_ports::Instant;
 use serde::Deserialize;
 
 use crate::client::{item_type, Dialect, Server};
@@ -46,6 +47,18 @@ pub struct Activity {
 }
 
 impl Activity {
+    /// The entry's own number in the server's log.
+    #[must_use]
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// When it was written, where it names a moment.
+    #[must_use]
+    pub fn at(&self) -> Option<Instant> {
+        Instant::from_service_text(&self.date).filter(|at| at.seconds() > 0)
+    }
+
     fn event<D: Recounted>(&self) -> Option<Event> {
         D::told(self).then(|| Event {
             event: Happened::Health,
@@ -170,7 +183,7 @@ async fn entries_page<D: Recounted>(
     read_page(server, &D::entries(start, most), "its activity log").await
 }
 
-async fn read_page<D: Dialect, T: serde::de::DeserializeOwned>(
+pub(crate) async fn read_page<D: Dialect, T: serde::de::DeserializeOwned>(
     server: &Server<D>,
     path: &str,
     what: &str,
