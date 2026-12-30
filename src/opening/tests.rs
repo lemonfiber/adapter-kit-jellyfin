@@ -239,11 +239,11 @@ async fn an_account_not_to_be_tried_is_said_as_what_it_is() {
 
         let said = match told {
             Ok(Opening::Untried { because }) => because,
-            told => unreachable!("{was:?} was tried: {told:?}"),
+            _ => unreachable!("{was:?} was tried"),
         };
         match because {
             Some(because) => assert_eq!(said, because),
-            None => assert!(matches!(said, Untried::Unclear { .. }), "{said:?}"),
+            None => assert!(matches!(said, Untried::Unclear { .. })),
         }
         let held = held.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!((held.tried, &held.policy), (0, &was));
@@ -251,7 +251,7 @@ async fn an_account_not_to_be_tried_is_said_as_what_it_is() {
 
     let (client, held, notes, _kept) = house("opening-gone", Counting::at(0, 5));
     let told = client.opens_without_password("nobody", &notes).await;
-    assert!(matches!(told, Ok(Opening::Untried { .. })), "{told:?}");
+    assert!(matches!(told, Ok(Opening::Untried { .. })));
     assert_eq!(now(&held), (0, false));
 }
 
@@ -267,15 +267,12 @@ async fn a_sign_in_that_answers_neither_tells_nothing() {
 
         let told = client.opens_without_password("bea", &notes).await;
 
-        assert!(
-            matches!(
-                told,
-                Ok(Opening::Untried {
-                    because: Untried::Unclear { .. }
-                })
-            ),
-            "{told:?}"
-        );
+        assert!(matches!(
+            told,
+            Ok(Opening::Untried {
+                because: Untried::Unclear { .. }
+            })
+        ));
         assert_eq!(now(&held), (count, false));
     }
 }
@@ -334,8 +331,7 @@ async fn a_try_that_was_cut_off_is_settled_before_anything_else() {
     let told = client.opens_without_password("bea", &notes).await;
     assert!(
         matches!(&told, Ok(Opening::Untried { because: Untried::Unclear { why } })
-            if why.contains("still has to get its count")),
-        "{told:?}"
+            if why.contains("still has to get its count"))
     );
     let writes = |more: usize| {
         let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -366,8 +362,7 @@ async fn nobody_is_tried_without_a_note() {
     let told = client.opens_without_password("bea", &nowhere).await;
     assert!(
         matches!(&told, Ok(Opening::Untried { because: Untried::Unclear { why } })
-            if why.contains("could not be noted")),
-        "{told:?}"
+            if why.contains("could not be noted"))
     );
 
     let notes = Notes::beneath(&kept);
