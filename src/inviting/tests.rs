@@ -31,6 +31,8 @@ struct Kept {
     passwords: Held<Vec<(String, String)>>,
     cut: Held<Cut>,
     dark: Held<bool>,
+    /// The id it answers for itself.
+    id: &'static str,
     /// What time it says it is, and when it says it made any account.
     says: (Option<Instant>, Option<Instant>),
 }
@@ -53,6 +55,7 @@ impl Kept {
             passwords: Held::default(),
             cut: Held::new(at),
             dark: Held::new(false),
+            id: "4815162342",
             says: (Some(NOW), Some(NOW)),
         }
     }
@@ -103,6 +106,11 @@ fn gone() -> Failure {
 impl Making for Kept {
     fn service(&self) -> &'static str {
         "kept"
+    }
+
+    async fn server(&self) -> Result<String, Failure> {
+        self.answering()?;
+        Ok(self.id.to_owned())
     }
 
     async fn accounts(&self) -> Result<Vec<Member>, Failure> {
@@ -311,6 +319,34 @@ async fn an_account_whose_id_was_never_answered_waits_switched_off_for_the_same_
         .lock()
         .is_ok_and(|held| held.contains(&("Ana-id".to_owned(), PASSWORD.to_owned()))));
     assert!(!dir.path().join(NOTE_FILE).exists());
+}
+
+/// The account there may be somebody's who was there before, whatever its name.
+#[tokio::test(start_paused = true)]
+async fn a_note_of_one_server_changes_nothing_at_another_and_is_let_go() {
+    for (name, cut) in [
+        ("inviting-elsewhere-begun", Cut::MakingForGood),
+        ("inviting-elsewhere-made", Cut::FinishingForGood),
+        ("inviting-elsewhere-kept", Cut::Making),
+    ] {
+        let (dir, inviting) = inviting(name);
+        let first = Kept::cut(cut);
+        assert!(inviting.invited(&first, "Ana", &PASSWORD).await.is_err());
+        assert!(dir.path().join(NOTE_FILE).exists(), "{name}");
+
+        let theirs = Kept {
+            id: "another",
+            ..Kept::cut(Cut::Nowhere)
+        };
+        assert!(theirs.made("Ana", &PASSWORD).await.is_ok());
+        let there = theirs.held();
+        let said = Heard::default();
+        put_right(&inviting, &theirs, &said).await;
+
+        assert_eq!(theirs.held(), there, "{name}");
+        assert!(said.said().is_empty(), "{name}: {:?}", said.said());
+        assert!(!dir.path().join(NOTE_FILE).exists(), "{name}");
+    }
 }
 
 #[tokio::test]

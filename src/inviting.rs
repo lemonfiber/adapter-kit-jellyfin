@@ -26,6 +26,9 @@ pub trait Making: Send + Sync {
     /// What a failure is blamed on.
     fn service(&self) -> &'static str;
 
+    /// The id the server answers for itself.
+    async fn server(&self) -> Result<String, Failure>;
+
     /// Every account the server holds.
     async fn accounts(&self) -> Result<Vec<Member>, Failure>;
 
@@ -56,6 +59,8 @@ pub trait Making: Send + Sync {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Noted {
+    /// The id of the server the accounts are at.
+    server: Option<String>,
     /// The account whose making was begun and is not known to have ended.
     making: Option<Attempt>,
     /// The accounts made whose ids the server never answered, each switched off until
@@ -103,6 +108,13 @@ enum Left {
     Used,
     /// It cannot be told whether it is the one made, and nothing of it was changed.
     Untold,
+}
+
+impl Noted {
+    /// Whether it names no account.
+    fn empty(&self) -> bool {
+        self.making.is_none() && self.kept.is_empty()
+    }
 }
 
 impl Attempt {
@@ -173,6 +185,7 @@ impl Inviting {
                 ));
             }
         }
+        let at = server.server().await?;
         let clock = server.clock().await?;
         let held = server.accounts().await?;
         if let Some(taken) = self.taken_up(server, &held, name, password).await? {
@@ -188,7 +201,12 @@ impl Inviting {
             id: None,
             left: None,
         };
-        self.attempted(server, Some(attempt.clone()))?;
+        let noted = Noted {
+            server: Some(at),
+            making: Some(attempt.clone()),
+            ..self.here(server).await?
+        };
+        self.noted(server, &noted)?;
         match self.making(server, attempt, password).await {
             Ok(made) => Ok(made),
             Err(why) => Err(self.undone(server, name, why).await),
@@ -204,7 +222,7 @@ impl Inviting {
         name: &str,
         password: &str,
     ) -> Result<Option<Member>, Failure> {
-        let mut noted = self.read(server)?;
+        let mut noted = self.here(server).await?;
         let Some(kept) = noted.kept.iter_mut().find(|kept| same(&kept.name, name)) else {
             return Ok(None);
         };
@@ -292,7 +310,7 @@ impl Inviting {
     /// Put the account whose making was cut off right, answering what is left of it where it
     /// is not taken away.
     async fn settled(&self, server: &dyn Making) -> Result<Option<(Attempt, Left)>, Failure> {
-        let mut noted = self.read(server)?;
+        let mut noted = self.here(server).await?;
         let Some(mut attempt) = noted.making.clone() else {
             return Ok(None);
         };
@@ -337,6 +355,17 @@ impl Inviting {
         Ok(Some((attempt, left)))
     }
 
+    /// What is noted of `server`. A note of another server is let go, and nothing is asked of
+    /// this one for it.
+    async fn here(&self, server: &dyn Making) -> Result<Noted, Failure> {
+        let noted = self.read(server)?;
+        if noted.empty() || noted.server == Some(server.server().await?) {
+            return Ok(noted);
+        }
+        self.noted(server, &Noted::default())?;
+        Ok(Noted::default())
+    }
+
     fn read(&self, server: &dyn Making) -> Result<Noted, Failure> {
         let noted = self.kept.read().map_err(|why| unkept(server, &why))?;
         Ok(noted.unwrap_or_default())
@@ -344,7 +373,7 @@ impl Inviting {
 
     /// Keep `noted`, or no note where it names no account.
     fn noted(&self, server: &dyn Making, noted: &Noted) -> Result<(), Failure> {
-        let kept = if *noted == Noted::default() {
+        let kept = if noted.empty() {
             self.kept.let_go()
         } else {
             self.kept.write(noted)
