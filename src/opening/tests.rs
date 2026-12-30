@@ -237,9 +237,8 @@ async fn an_account_not_to_be_tried_is_said_as_what_it_is() {
 
         let told = client.opens_without_password("bea", &notes).await;
 
-        let said = match told {
-            Ok(Opening::Untried { because }) => because,
-            _ => unreachable!("{was:?} was tried"),
+        let Ok(Opening::Untried { because: said }) = told else {
+            unreachable!("{was:?} was tried")
         };
         match because {
             Some(because) => assert_eq!(said, because),
