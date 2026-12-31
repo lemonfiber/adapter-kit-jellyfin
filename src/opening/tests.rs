@@ -352,8 +352,21 @@ async fn a_try_that_was_cut_off_is_settled_before_anything_else() {
     assert_eq!(client.settled(&notes).await, Ok(()));
 }
 
-/// A note that cannot be written, read or kept keeps an account from being tried, and one of
-/// another account is not let go.
+#[tokio::test]
+async fn a_note_that_cannot_be_read_is_set_aside_and_keeps_nobody_from_being_tried() {
+    let (client, held, notes, kept) = house("opening-unread", Counting::at(0, 5));
+    assert!(std::fs::write(kept.join(TRIED_FILE), "{").is_ok());
+
+    let told = client.opens_without_password("bea", &notes).await;
+
+    assert!(!matches!(told, Ok(Opening::Untried { .. }) | Err(_)));
+    assert_eq!(held.lock().unwrap_or_else(PoisonError::into_inner).tried, 1);
+    assert!(!kept.join(TRIED_FILE).exists());
+    assert!(kept.join(format!("{TRIED_FILE}.unread")).exists());
+}
+
+/// A note that can neither be written nor set aside keeps an account from being tried, and one
+/// of another account is not let go.
 #[tokio::test]
 async fn nobody_is_tried_without_a_note() {
     let (client, held, _, kept) = house("opening-unnoted", Counting::at(0, 5));
@@ -375,10 +388,9 @@ async fn nobody_is_tried_without_a_note() {
     assert_eq!(client.settled(&notes).await, Ok(()));
     assert_eq!(notes.read(), Ok(None));
 
+    let aside = kept.join(format!("{TRIED_FILE}.unread"));
+    assert!(std::fs::create_dir(&aside).is_ok());
     assert!(std::fs::write(kept.join(TRIED_FILE), "{").is_ok());
     assert!(client.settled(&notes).await.is_err());
-    assert!(std::fs::remove_file(kept.join(TRIED_FILE)).is_ok());
-    assert!(std::fs::create_dir(kept.join(TRIED_FILE)).is_ok());
-    assert!(notes.read().is_err());
     assert_eq!(held.lock().unwrap_or_else(PoisonError::into_inner).tried, 0);
 }
