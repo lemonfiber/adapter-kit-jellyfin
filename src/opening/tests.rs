@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lemonfiber_fixtures::http::Fake;
@@ -7,12 +8,13 @@ use lemonfiber_ports::service::{Opening, Untried};
 use serde_json::{json, Map, Value};
 
 use super::{limit_named, off_at_its_limit, Locking, Noted, Notes, TRIED_FILE};
-use crate::client::Server;
-use crate::testing::{server, Spoken, SIGNED_IN};
+use crate::client::{Dialect, Server};
+use crate::testing::{administrator, header, Spoken, BASE, SIGNED_IN};
 
 impl Locking for Spoken {
     const OWN_PROVIDER: &str = "own";
     const CLOSED_PROVIDER: Option<&str> = Some("closed");
+    const FORGETS: bool = true;
 
     fn locked(policy: &Map<String, Value>) -> bool {
         off_at_its_limit(policy)
@@ -20,6 +22,46 @@ impl Locking for Spoken {
 
     fn limit(policy: &Map<String, Value>) -> Option<i64> {
         limit_named(policy)
+    }
+}
+
+/// [`Spoken`], but for a count that stands when a sign-in opens.
+struct Remembering;
+
+impl Dialect for Remembering {
+    const SERVICE: &str = Spoken::SERVICE;
+    const NAME: &str = Spoken::NAME;
+    const SIGNING_IN_HEADER: &str = Spoken::SIGNING_IN_HEADER;
+    const TOKEN_HEADER: &str = Spoken::TOKEN_HEADER;
+
+    fn signing_in(device: &str) -> String {
+        Spoken::signing_in(device)
+    }
+
+    fn carrying(token: &str) -> String {
+        Spoken::carrying(token)
+    }
+
+    fn an_account(id: &str) -> bool {
+        Spoken::an_account(id)
+    }
+
+    fn answering(body: &str) -> bool {
+        Spoken::answering(body)
+    }
+}
+
+impl Locking for Remembering {
+    const OWN_PROVIDER: &str = Spoken::OWN_PROVIDER;
+    const CLOSED_PROVIDER: Option<&str> = Spoken::CLOSED_PROVIDER;
+    const FORGETS: bool = false;
+
+    fn locked(policy: &Map<String, Value>) -> bool {
+        Spoken::locked(policy)
+    }
+
+    fn limit(policy: &Map<String, Value>) -> Option<i64> {
+        Spoken::limit(policy)
     }
 }
 
@@ -41,6 +83,14 @@ struct Counting {
     left: usize,
     /// How often she was signed in as.
     tried: usize,
+    /// How many wrong passwords somebody else types just before which reading of her account.
+    before: (usize, i64),
+    /// How many wrong passwords somebody else types right after a sign-in that opens.
+    after: i64,
+    /// How many sign-outs fail before one is taken.
+    stuck: usize,
+    /// What each sign-in as her called its device.
+    devices: Vec<String>,
 }
 
 impl Counting {
@@ -62,6 +112,10 @@ impl Counting {
             writes: usize::MAX,
             left: 0,
             tried: 0,
+            before: (0, 0),
+            after: 0,
+            stuck: 0,
+            devices: Vec::new(),
         }
     }
 
@@ -93,9 +147,15 @@ impl Counting {
                 return (200, SIGNED_IN.to_owned());
             }
             self.tried += 1;
+            let device = header(request, "X-Signing-In").unwrap_or_default();
+            self.devices.push(device.to_owned());
             return self.signed_in();
         }
         if request.url.ends_with("/Sessions/Logout") {
+            if self.stuck > 0 {
+                self.stuck -= 1;
+                return (503, String::new());
+            }
             self.left += 1;
             return (204, String::new());
         }
@@ -103,6 +163,11 @@ impl Counting {
             return (404, String::new());
         }
         if request.method == Method::Get {
+            let (reading, more) = self.before;
+            self.before.0 = reading.saturating_sub(1);
+            if reading == 1 {
+                self.wrong(more);
+            }
             let account = json!({ "Name": "Bea", "Policy": self.policy });
             return (200, account.to_string());
         }
@@ -126,6 +191,8 @@ impl Counting {
                 self.policy
                     .insert("InvalidLoginAttemptCount".to_owned(), 0.into());
             }
+            let more = std::mem::take(&mut self.after);
+            self.wrong(more);
             return (200, r#"{"AccessToken":"hers"}"#.to_owned());
         }
         self.wrong(1);
@@ -135,6 +202,14 @@ impl Counting {
 
 /// A client of `counting`, the server itself, and where its tries are noted.
 fn house(name: &str, counting: Counting) -> (Server<Spoken>, Arc<Mutex<Counting>>, Notes, Scratch) {
+    house_of(name, counting)
+}
+
+/// [`house`], for a server of any kind.
+fn house_of<D: Dialect>(
+    name: &str,
+    counting: Counting,
+) -> (Server<D>, Arc<Mutex<Counting>>, Notes, Scratch) {
     let held = Arc::new(Mutex::new(counting));
     let answering = Arc::clone(&held);
     let fake = Fake::handing(move |request| {
@@ -151,7 +226,8 @@ fn house(name: &str, counting: Counting) -> (Server<Spoken>, Arc<Mutex<Counting>
     let kept = Scratch::named(name);
     assert!(std::fs::create_dir_all(&*kept).is_ok());
     let notes = Notes::beneath(&kept);
-    (server(&fake), held, notes, kept)
+    let client = Server::new(fake as _, format!("{BASE}/"), administrator());
+    (client, held, notes, kept)
 }
 
 /// What `held` says of Bea now: the count, and whether she is switched off.
@@ -166,10 +242,9 @@ fn now(held: &Mutex<Counting>) -> (i64, bool) {
 #[tokio::test]
 async fn a_try_leaves_the_count_as_it_was_and_locks_nobody() {
     for (count, limit) in [(0, 5), (1, 5), (4, 5), (1, 2), (0, -1), (7, -1)] {
-        for (is_open, resets) in [(false, true), (true, true), (true, false)] {
+        for is_open in [false, true] {
             let counting = Counting {
                 is_open,
-                resets,
                 ..Counting::at(count, limit)
             };
             let (client, held, notes, kept) = house("opening-count", counting);
@@ -181,7 +256,7 @@ async fn a_try_leaves_the_count_as_it_was_and_locks_nobody() {
             } else {
                 Opening::Asks
             };
-            let case = format!("{count} of {limit}, {is_open}, {resets}");
+            let case = format!("{count} of {limit}, {is_open}");
             assert_eq!(told.ok(), Some(expected), "{case}");
             assert_eq!(now(&held), (count, false), "{case}");
             assert!(!kept.join(TRIED_FILE).exists(), "{case}");
@@ -205,6 +280,121 @@ async fn what_somebody_else_types_meanwhile_stays_counted() {
 
     assert_eq!(told.ok(), Some(Opening::Asks));
     assert_eq!(now(&held), (3, false));
+
+    let between = |is_open: bool, answers: Option<u16>| Counting {
+        is_open,
+        answers,
+        ..Counting::at(3, 9)
+    };
+    for (counting, count) in [
+        (
+            Counting {
+                after: 2,
+                ..between(true, None)
+            },
+            5,
+        ),
+        (
+            Counting {
+                after: 5,
+                ..between(true, None)
+            },
+            8,
+        ),
+        (
+            Counting {
+                meanwhile: 2,
+                ..between(false, Some(403))
+            },
+            4,
+        ),
+        (
+            Counting {
+                before: (2, 1),
+                ..between(false, None)
+            },
+            4,
+        ),
+    ] {
+        let (client, held, notes, _kept) = house("opening-between", counting);
+        assert!(client.opens_without_password("bea", &notes).await.is_ok());
+        assert_eq!(now(&held), (count, false));
+        assert_eq!(notes.read(), Ok(None));
+    }
+}
+
+/// A server that keeps its count when a sign-in opens gets back what the try took off it.
+#[tokio::test]
+async fn a_count_that_stands_when_a_sign_in_opens_gets_back_what_was_taken_off() {
+    for (count, after, stands) in [(0, 0, 0), (0, 2, 2), (3, 0, 3), (3, 2, 5)] {
+        let counting = Counting {
+            is_open: true,
+            resets: false,
+            after,
+            ..Counting::at(count, 9)
+        };
+        let (client, held, notes, _kept) = house_of::<Remembering>("opening-stands", counting);
+
+        let told = client.opens_without_password("bea", &notes).await;
+
+        assert_eq!(told.ok(), Some(Opening::Opens));
+        assert_eq!(now(&held), (stands, false));
+    }
+}
+
+/// An account locked after it was read is neither changed nor tried, and one whose count is
+/// gone by then is tried from none.
+#[tokio::test]
+async fn an_account_is_read_again_before_its_count_is_lowered() {
+    let counting = Counting {
+        before: (2, 1),
+        ..Counting::at(4, 5)
+    };
+    let (client, held, notes, _kept) = house("opening-shut-by-then", counting);
+
+    let told = client.opens_without_password("bea", &notes).await;
+
+    let because = Untried::Locked;
+    assert_eq!(told.ok(), Some(Opening::Untried { because }));
+    assert_eq!(now(&held), (5, true));
+    assert_eq!(held.lock().unwrap_or_else(PoisonError::into_inner).tried, 0);
+    assert_eq!(notes.read(), Ok(None));
+
+    let counting = Counting {
+        before: (2, -2),
+        ..Counting::at(2, 5)
+    };
+    let (client, held, notes, _kept) = house("opening-none-by-then", counting);
+    let told = client.opens_without_password("bea", &notes).await;
+    assert_eq!(told.ok(), Some(Opening::Asks));
+    assert_eq!(now(&held), (0, false));
+}
+
+/// Every try is made as one device, and the session it opens is signed out, again where that
+/// fails: one that stays open is said, without its token and with the count put back.
+#[tokio::test]
+async fn a_session_a_try_opens_is_ended_or_said_to_stay_open() {
+    for (stuck, ends) in [(2, true), (usize::MAX, false)] {
+        let counting = Counting {
+            is_open: true,
+            stuck,
+            ..Counting::at(2, 5)
+        };
+        let (client, held, notes, _kept) = house("opening-left", counting);
+
+        for _ in 0..2 {
+            let told = client.opens_without_password("bea", &notes).await;
+            let said = told.as_ref().err().map(ToString::to_string);
+            assert_eq!(told.is_ok(), ends, "{told:?}");
+            assert!(!said.unwrap_or_default().contains("hers"));
+            assert_eq!(now(&held), (2, false));
+            assert_eq!(notes.read(), Ok(None));
+        }
+
+        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(held.left, if ends { 2 } else { 0 });
+        assert_eq!(held.devices, ["device=lemonfiber-try"; 2]);
+    }
 }
 
 /// An account that is off, locked, closed, answered elsewhere, or whose count or limit does
@@ -322,10 +512,12 @@ async fn a_try_that_was_cut_off_is_settled_before_anything_else() {
         is_open: true,
         ..Counting::at(3, 5)
     };
-    let (client, held, notes, _kept) = house("opening-cut-off", counting);
+    let (client, held, notes, kept) = house("opening-cut-off", counting);
 
     assert!(client.opens_without_password("bea", &notes).await.is_err());
     assert_eq!(now(&held), (0, false));
+    let mode = std::fs::metadata(kept.join(TRIED_FILE)).map(|at| at.permissions().mode() & 0o777);
+    assert_eq!(mode.ok(), Some(0o600));
 
     let told = client.opens_without_password("bea", &notes).await;
     assert!(
