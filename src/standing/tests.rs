@@ -193,3 +193,16 @@ async fn a_name_the_server_refuses_or_fails_at_is_said() {
     let (came, _) = named("ana", vec![took()], silent).await;
     assert!(matches!(came, Err(Failure::Unavailable { .. })), "{came:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_name_written_without_an_answer_is_read_back_before_anything_is_said() {
+    let unanswered = vec![Answer::unreached("gone")];
+    let reads = vec![account("drawn"), account("ana")];
+    let (came, sent) = named("ana", unanswered.clone(), reads).await;
+    assert!(came.is_ok(), "{came:?}");
+    assert_eq!(sent.len(), 1);
+
+    let (came, sent) = named("ana", unanswered, vec![account("drawn")]).await;
+    assert!(matches!(came, Err(Failure::Unavailable { .. })), "{came:?}");
+    assert_eq!(sent.len(), TRIES);
+}
