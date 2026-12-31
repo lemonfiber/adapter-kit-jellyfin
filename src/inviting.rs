@@ -1,14 +1,23 @@
-//! Making the account of somebody invited, so that none is left open where the making is
-//! cut off: noted beneath the adapter's configuration directory before the server is
-//! asked, and put right by that note until the account holds its password.
+//! Making the account of somebody invited, so that nobody can sign in under their name before
+//! it holds its password.
+//!
+//! The server makes it under a name drawn at random, which is noted beneath the adapter's
+//! configuration directory first. It is closed, given its password while it is closed, and
+//! only then called by the name of whoever is invited and opened. An account is taken for the
+//! one made by the id the server answered or by the name drawn, and never by theirs.
+//!
+//! A note that cannot be read stops nobody from being invited: it is set aside, and the
+//! operator is told of it once.
 
-use std::path::Path;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use lemonfiber_ports::narration::Narrator;
 use lemonfiber_ports::service::{Failure, Member};
-use lemonfiber_ports::Instant;
+use ring::rand::{SecureRandom as _, SystemRandom};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -19,6 +28,9 @@ pub const NOTE_FILE: &str = "inviting.json";
 
 /// How often a note is looked for that no invitation is putting right.
 const EVERY: Duration = Duration::from_secs(10);
+
+/// How many bytes the name an account is made under is drawn from.
+const DRAWN_FROM: usize = 16;
 
 /// What a server does for an account being made.
 #[async_trait]
@@ -32,21 +44,25 @@ pub trait Making: Send + Sync {
     /// Every account the server holds.
     async fn accounts(&self) -> Result<Vec<Member>, Failure>;
 
-    /// What time it is at the server, or nothing where it does not say.
-    async fn clock(&self) -> Result<Option<Instant>, Failure>;
+    /// Make an account called `drawn`.
+    async fn made(&self, drawn: &str) -> Result<Member, Failure>;
 
-    /// When the server made the account `id`, where it made it at `since` or later and says so.
-    async fn made_at(&self, id: &str, since: Instant) -> Result<Option<Instant>, Failure>;
+    /// Switch the account `id` off, which ends every session it has, and have it be as an
+    /// invited one is otherwise.
+    async fn closed(&self, id: &str) -> Result<(), Failure>;
 
-    /// Make the account `name`, asked to hold `password`.
-    async fn made(&self, name: &str, password: &str) -> Result<Member, Failure>;
+    /// Have the account `id` hold `password`.
+    async fn worded(&self, id: &str, password: &str) -> Result<(), Failure>;
 
-    /// Have the account `id` hold `password`, and be as an invited one is.
-    async fn finished(&self, id: &str, password: &str) -> Result<(), Failure>;
+    /// Call the account `id` by `name`.
+    async fn called(&self, id: &str, name: &str) -> Result<(), Failure>;
 
-    /// Have the account `id`, which is switched off, hold `password`, and only then switch it
-    /// on and have it be as an invited one is.
-    async fn taken_up(&self, id: &str, password: &str) -> Result<(), Failure>;
+    /// Switch the account `id` on.
+    async fn opened(&self, id: &str) -> Result<(), Failure>;
+
+    /// Have `password` alone open the account `id`, which is switched off until it does, with
+    /// every session it had ended and the password proved.
+    async fn reset(&self, id: &str, password: &str) -> Result<(), Failure>;
 
     /// Take the account `id` away.
     async fn taken_away(&self, id: &str) -> Result<(), Failure>;
@@ -55,97 +71,87 @@ pub trait Making: Send + Sync {
     async fn switched_off(&self, id: &str) -> Result<(), Failure>;
 }
 
-/// What is noted of the accounts an adapter makes.
+/// What is noted of the account an adapter makes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Noted {
-    /// The id of the server the accounts are at.
+    /// The id of the server the account is at.
     server: Option<String>,
     /// The account whose making was begun and is not known to have ended.
     making: Option<Attempt>,
-    /// The accounts made whose ids the server never answered, each switched off until
-    /// somebody of its name is invited again.
-    kept: Vec<Kept>,
 }
 
 /// An account whose making was begun.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Attempt {
-    /// The name it was asked to have, which no account had right before.
+    /// The name of whoever is invited.
     name: String,
-    /// The accounts the server held right before.
-    before: Vec<String>,
-    /// What time it was at the server before that, where it said.
-    begun: Option<Instant>,
+    /// The name drawn for it, which it has until it holds its password.
+    drawn: String,
     /// Its id, once the server answered one.
     id: Option<String>,
     /// What was left of it, once it is as right as it can be put.
     left: Option<Left>,
 }
 
-/// An account switched off until somebody of its name is invited again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Kept {
-    name: String,
-    id: String,
-    /// Whether giving it to somebody was begun, so that it may be switched on already.
-    begun: bool,
-}
-
 /// What is left of an account whose making was cut off, where it was not taken away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Left {
-    /// It is the one made, was signed in to, and is switched off.
+    /// It was signed in to, and is switched off.
     Off,
-    /// It is the one made though its id was never answered, and waits switched off.
-    Kept,
     /// It administers the server, and nothing of it was changed.
     Administrator,
-    /// It may be somebody else's, since it was signed in to, and nothing of it was changed.
-    Used,
-    /// It cannot be told whether it is the one made, and nothing of it was changed.
-    Untold,
 }
 
 impl Noted {
     /// Whether it names no account.
-    fn empty(&self) -> bool {
-        self.making.is_none() && self.kept.is_empty()
+    const fn empty(&self) -> bool {
+        self.making.is_none()
     }
 }
 
 impl Attempt {
+    /// The making of an account for `name` at `server`, under the name `drawn` for it.
+    fn begun(server: &dyn Making, name: &str, drawn: Option<String>) -> Result<Self, Failure> {
+        Ok(Self {
+            name: name.to_owned(),
+            drawn: drawn.ok_or_else(|| refused(server, "no name could be drawn at random"))?,
+            id: None,
+            left: None,
+        })
+    }
+
+    /// Whether `member` is the account made: by its id where the server answered one, and by
+    /// the name drawn for it where it answered none.
+    fn made(&self, member: &Member) -> bool {
+        self.id
+            .as_ref()
+            .map_or_else(|| member.name == self.drawn, |id| member.id == *id)
+    }
+
     /// What the operator is told of what was `left`.
     fn says(&self, left: Left) -> String {
-        let name = &self.name;
         let how = match left {
-            Left::Off => "it was signed in to since, so it was switched off and kept. Look at it \
-                 at the media server"
-                .to_owned(),
-            Left::Kept => format!("it is switched off, and is used once {name} is invited again"),
-            Left::Administrator => "an account of that name administers the media server now, so \
-                 nothing of it was changed. Look at it there"
-                .to_owned(),
-            Left::Used => format!(
-                "an account of that name was signed in to, so nothing of it was changed. If it is \
-                 nobody's you know, remove it at the media server and run lemonfiber invite {name}"
-            ),
-            Left::Untold => format!(
-                "an account of that name is there, and whether it is the one made cannot be told, \
-                 so nothing of it was changed and it may open without a password. If it is \
-                 nobody's you know, remove it at the media server and run lemonfiber invite {name}"
-            ),
+            Left::Off => "it was signed in to since, so it was switched off and kept",
+            Left::Administrator => {
+                "it administers the media server now, so nothing of it was changed"
+            }
         };
-        format!("making an account for {name} was cut off earlier: {how}")
+        format!(
+            "making an account for {} was cut off earlier: {how}. Look at the media server for \
+             an account called {} or {}",
+            self.name, self.name, self.drawn
+        )
     }
 }
 
 /// The accounts one adapter makes, one at a time.
 pub struct Inviting {
     kept: Beneath<Noted>,
+    /// Where a note that could not be read was set aside, until the operator is told.
+    unread: std::sync::Mutex<Option<PathBuf>>,
     turn: Mutex<()>,
 }
 
@@ -155,6 +161,7 @@ impl Inviting {
     pub fn in_directory(configuration: &Path) -> Self {
         Self {
             kept: Beneath::new(configuration, NOTE_FILE),
+            unread: std::sync::Mutex::default(),
             turn: Mutex::new(()),
         }
     }
@@ -174,37 +181,22 @@ impl Inviting {
     ) -> Result<Member, Failure> {
         let _turn = self.turn.lock().await;
         if let Some((cut_off, left)) = self.settled(server).await? {
-            self.told(server)?;
-            if left != Left::Kept || !same(&cut_off.name, name) {
-                return Err(refused(
-                    server,
-                    &format!(
-                        "{}. Nobody was invited now, so ask again",
-                        cut_off.says(left)
-                    ),
-                ));
-            }
+            self.attempted(server, None)?;
+            let says = cut_off.says(left);
+            return Err(refused(
+                server,
+                &format!("{says}. Nobody was invited now, so ask again"),
+            ));
         }
         let at = server.server().await?;
-        let clock = server.clock().await?;
-        let held = server.accounts().await?;
-        if let Some(taken) = self.taken_up(server, &held, name, password).await? {
-            return Ok(taken);
+        let accounts = server.accounts().await?;
+        if accounts.iter().any(|member| same(&member.name, name)) {
+            return Err(taken(server, name));
         }
-        if held.iter().any(|member| same(&member.name, name)) {
-            return Err(refused(server, &format!("{name} has an account already")));
-        }
-        let attempt = Attempt {
-            name: name.to_owned(),
-            before: held.into_iter().map(|member| member.id).collect(),
-            begun: clock,
-            id: None,
-            left: None,
-        };
+        let attempt = Attempt::begun(server, name, drawn())?;
         let noted = Noted {
             server: Some(at),
             making: Some(attempt.clone()),
-            ..self.here(server).await?
         };
         self.noted(server, &noted)?;
         match self.making(server, attempt, password).await {
@@ -213,55 +205,19 @@ impl Inviting {
         }
     }
 
-    /// The account kept for somebody named `name`, holding `password` and switched on, or
-    /// nothing where none is kept, or the one kept is no longer as it was left.
-    async fn taken_up(
-        &self,
-        server: &dyn Making,
-        held: &[Member],
-        name: &str,
-        password: &str,
-    ) -> Result<Option<Member>, Failure> {
-        let mut noted = self.here(server).await?;
-        let Some(kept) = noted.kept.iter_mut().find(|kept| same(&kept.name, name)) else {
-            return Ok(None);
-        };
-        let id = kept.id.clone();
-        let found = held.iter().find(|member| {
-            member.id == id
-                && same(&member.name, name)
-                && member.last_seen.is_none()
-                && !member.access.administrator
-                && (member.access.disabled || kept.begun)
-        });
-        if found.is_some() {
-            kept.begun = true;
-            self.noted(server, &noted)?;
-            server.taken_up(&id, password).await?;
-        }
-        noted.kept.retain(|kept| kept.id != id);
-        self.noted(server, &noted)?;
-        Ok(found.map(|member| {
-            let mut taken = member.clone();
-            taken.claimed = true;
-            taken.access.disabled = false;
-            taken
-        }))
-    }
-
     /// Why the account `name` was not made, saying what is left of it where anything is.
     async fn undone(&self, server: &dyn Making, name: &str, why: Failure) -> Failure {
         match self.settled(server).await {
             Ok(None) => why,
             Ok(Some((cut_off, left))) => {
-                let _ = self.told(server);
+                let _ = self.attempted(server, None);
                 refused(server, &format!("{why}; {}", cut_off.says(left)))
             }
             Err(_) => refused(
                 server,
                 &format!(
-                    "{why}; an account for {name} may be there without its password, and is \
-                     taken away as soon as the media server lets it"
+                    "{why}; an account made for {name} may still be there, and is taken away as \
+                     soon as the media server lets it"
                 ),
             ),
         }
@@ -272,16 +228,20 @@ impl Inviting {
     pub async fn put_right(&self, server: &dyn Making, narrator: &dyn Narrator) {
         let mut said = String::new();
         loop {
-            let now = {
+            let (now, unread) = {
                 let _turn = self.turn.lock().await;
-                match self.settled(server).await {
+                let now = match self.settled(server).await {
                     Ok(None) => String::new(),
                     Ok(Some((cut_off, left))) => cut_off.says(left),
                     Err(why) => {
                         format!("an account whose making was cut off is not put right yet: {why}")
                     }
-                }
+                };
+                (now, self.unread(server).await)
             };
+            if let Some(unread) = unread {
+                narrator.say(&unread).await;
+            }
             if !now.is_empty() && now != said {
                 narrator.say(&now).await;
             }
@@ -296,10 +256,26 @@ impl Inviting {
         mut attempt: Attempt,
         password: &str,
     ) -> Result<Member, Failure> {
-        let made = server.made(&attempt.name, password).await?;
-        attempt.id = Some(made.id.clone());
-        self.attempted(server, Some(attempt))?;
-        server.finished(&made.id, password).await?;
+        let Member { id, .. } = server.made(&attempt.drawn).await?;
+        attempt.id = Some(id.clone());
+        self.attempted(server, Some(attempt.clone()))?;
+        server.closed(&id).await?;
+        server.worded(&id, password).await?;
+        if let Err(why) = server.called(&id, &attempt.name).await {
+            let accounts = server.accounts().await.unwrap_or_default();
+            let theirs =
+                |member: &Member| same(&member.name, &attempt.name) && !attempt.made(member);
+            return Err(if accounts.iter().any(theirs) {
+                taken(server, &attempt.name)
+            } else {
+                why
+            });
+        }
+        match made(server, &attempt).await {
+            Ok(found) if found.last_seen.is_none() => server.opened(&id).await?,
+            _ => server.reset(&id, password).await?,
+        }
+        let made = made(server, &attempt).await?;
         self.attempted(server, None)?;
         Ok(Member {
             claimed: true,
@@ -310,48 +286,29 @@ impl Inviting {
     /// Put the account whose making was cut off right, answering what is left of it where it
     /// is not taken away.
     async fn settled(&self, server: &dyn Making) -> Result<Option<(Attempt, Left)>, Failure> {
-        let mut noted = self.here(server).await?;
-        let Some(mut attempt) = noted.making.clone() else {
+        let Some(mut attempt) = self.here(server).await?.making else {
             return Ok(None);
         };
         if let Some(left) = attempt.left {
             return Ok(Some((attempt, left)));
         }
-        let held = server.accounts().await?;
-        let found = held.into_iter().find(|member| match &attempt.id {
-            Some(id) => member.id == *id,
-            None => same(&member.name, &attempt.name) && !attempt.before.contains(&member.id),
-        });
-        let Some(found) = found else {
-            self.attempted(server, None)?;
-            return Ok(None);
-        };
-        let left = if found.access.administrator {
-            Left::Administrator
-        } else if attempt.id.is_some() {
-            if found.last_seen.is_none() {
-                server.taken_away(&found.id).await?;
+        let accounts = server.accounts().await?;
+        let left = match accounts.into_iter().find(|member| attempt.made(member)) {
+            Some(found) if found.access.administrator => Left::Administrator,
+            Some(found) if found.last_seen.is_some() => {
+                server.switched_off(&found.id).await?;
+                Left::Off
+            }
+            found => {
+                if let Some(found) = found {
+                    server.taken_away(&found.id).await?;
+                }
                 self.attempted(server, None)?;
                 return Ok(None);
             }
-            server.switched_off(&found.id).await?;
-            Left::Off
-        } else if found.last_seen.is_some() {
-            Left::Used
-        } else if made_since(server, &found.id, attempt.begun).await? {
-            server.switched_off(&found.id).await?;
-            noted.kept.push(Kept {
-                name: attempt.name.clone(),
-                id: found.id,
-                begun: false,
-            });
-            Left::Kept
-        } else {
-            Left::Untold
         };
         attempt.left = Some(left);
-        noted.making = Some(attempt.clone());
-        self.noted(server, &noted)?;
+        self.attempted(server, Some(attempt.clone()))?;
         Ok(Some((attempt, left)))
     }
 
@@ -366,9 +323,44 @@ impl Inviting {
         Ok(Noted::default())
     }
 
+    /// What is noted. A note that cannot be read is set aside and counts as none.
     fn read(&self, server: &dyn Making) -> Result<Noted, Failure> {
-        let noted = self.kept.read().map_err(|why| unkept(server, &why))?;
-        Ok(noted.unwrap_or_default())
+        if let Ok(noted) = self.kept.read() {
+            return Ok(noted.unwrap_or_default());
+        }
+        let aside = self.kept.set_aside().map_err(|why| unkept(server, &why))?;
+        *self.unread.lock().unwrap_or_else(PoisonError::into_inner) = Some(aside);
+        Ok(Noted::default())
+    }
+
+    /// What the operator is told, once, of a note that was set aside: where it is, and every
+    /// account that looks like one made and never finished, of which nothing is changed.
+    /// Nothing where none was, or while the server does not answer.
+    async fn unread(&self, server: &dyn Making) -> Option<String> {
+        let held = || self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        let aside = held().clone()?;
+        let accounts = server.accounts().await.ok()?;
+        held().take();
+        let unfinished: Vec<String> = accounts
+            .into_iter()
+            .filter(is_unfinished)
+            .map(|account| account.name)
+            .collect();
+        let there = if unfinished.is_empty() {
+            "No account under a name drawn at random is there".to_owned()
+        } else {
+            format!(
+                "These accounts look like ones made and never finished, and nothing of them was \
+                 changed: {}. Remove them at the media server",
+                unfinished.join(", ")
+            )
+        };
+        Some(format!(
+            "what was noted of an account being made could not be read, so it was set aside as \
+             {}. {there}. An account whose making was cut off may also have the name of somebody \
+             invited",
+            aside.display()
+        ))
     }
 
     /// Keep `noted`, or no note where it names no account.
@@ -381,31 +373,47 @@ impl Inviting {
         kept.map_err(|why| unkept(server, &why))
     }
 
-    /// Note `attempt` as the account being made, beside the accounts kept.
+    /// Note `attempt` as the account being made, or none.
     fn attempted(&self, server: &dyn Making, attempt: Option<Attempt>) -> Result<(), Failure> {
         let mut noted = self.read(server)?;
         noted.making = attempt;
         self.noted(server, &noted)
     }
-
-    /// Let go of the account whose making was cut off, once what is left of it is told.
-    fn told(&self, server: &dyn Making) -> Result<(), Failure> {
-        self.attempted(server, None)
-    }
 }
 
-/// Whether the server says that it made the account `id` at `begun` or later, by its own
-/// time.
-async fn made_since(
-    server: &dyn Making,
-    id: &str,
-    begun: Option<Instant>,
-) -> Result<bool, Failure> {
-    let Some(begun) = begun else {
-        return Ok(false);
-    };
-    let made = server.made_at(id, begun).await?;
-    Ok(made.is_some_and(|made| made >= begun))
+/// A name nobody can guess.
+fn drawn() -> Option<String> {
+    let mut bytes = [0_u8; DRAWN_FROM];
+    SystemRandom::new().fill(&mut bytes).ok()?;
+    Some(bytes.iter().fold(String::new(), |mut name, byte| {
+        let _ = write!(name, "{byte:02x}");
+        name
+    }))
+}
+
+/// Whether `account` looks like one made under a name drawn at random and never finished:
+/// nobody signed in to it, and it administers nothing.
+fn is_unfinished(account: &Member) -> bool {
+    account.name.len() == DRAWN_FROM * 2
+        && account
+            .name
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && account.last_seen.is_none()
+        && !account.access.administrator
+}
+
+/// The account `attempt` made, as `server` holds it now.
+async fn made(server: &dyn Making, attempt: &Attempt) -> Result<Member, Failure> {
+    let accounts = server.accounts().await?;
+    accounts
+        .into_iter()
+        .find(|member| attempt.made(member))
+        .ok_or_else(|| refused(server, "the account just made is not there any more"))
+}
+
+fn taken(server: &dyn Making, name: &str) -> Failure {
+    refused(server, &format!("{name} has an account already"))
 }
 
 /// Whether two names are one to a server, which tells them apart whatever their case.

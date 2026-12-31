@@ -4,7 +4,6 @@
 
 mod beneath;
 pub mod client;
-pub mod clock;
 pub mod credential;
 pub mod inviting;
 pub mod item;
