@@ -13,6 +13,7 @@ pub mod opening;
 pub mod playing;
 pub mod recounting;
 mod sessions;
+pub mod standing;
 
 #[cfg(test)]
 mod testing;

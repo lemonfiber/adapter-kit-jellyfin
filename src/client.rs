@@ -282,6 +282,21 @@ impl<D: Dialect> Server<D> {
         })
     }
 
+    /// The id the server answers for itself, which it tells anybody.
+    ///
+    /// # Errors
+    ///
+    /// Where nothing answers, or what does names none.
+    pub async fn id(&self) -> Result<String, Failure> {
+        let response = self
+            .endpoint
+            .send(&self.request(Method::Get, PUBLIC_INFO, None))
+            .await?;
+        self.endpoint
+            .decode(&response, "the public information could not be read")
+            .map(|told: Told| told.id)
+    }
+
     /// Find that the server answering is the one the credential is for, where it is for one
     /// server alone. It is asked for its public information, which carries no credential.
     ///
@@ -292,14 +307,7 @@ impl<D: Dialect> Server<D> {
         let Some(held) = self.held_for()? else {
             return Ok(());
         };
-        let response = self
-            .endpoint
-            .send(&self.request(Method::Get, PUBLIC_INFO, None))
-            .await?;
-        let told: Told = self
-            .endpoint
-            .decode(&response, "the public information could not be read")?;
-        if told.id == held {
+        if self.id().await? == held {
             Ok(())
         } else {
             Err(self.endpoint.refused(&format!(
