@@ -440,7 +440,7 @@ async fn an_account_nobody_can_tell_whether_somebody_got_in_to_is_reset() {
     assert_eq!(changes.last().map(String::as_str), Some("reset made-id"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_account_somebody_got_in_to_that_cannot_be_reset_is_switched_off_and_named_once() {
     let (dir, inviting) = inviting("inviting-entered-stopped");
     let server = Server::doing(Doing {
@@ -454,6 +454,13 @@ async fn an_account_somebody_got_in_to_that_cannot_be_reset_is_switched_off_and_
     assert!(told.contains("switched off and kept"), "{told}");
     assert!(server.named("Ana").is_some_and(|ana| ana.access.disabled));
     assert!(!dir.path().join(NOTE_FILE).exists());
+
+    let said = Heard::default();
+    put_right(&inviting, &server, &said).await;
+    put_right(&inviting, &server, &said).await;
+    let lines = said.said();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines.iter().all(|line| line.contains("Ana")), "{lines:?}");
 }
 
 #[tokio::test(start_paused = true)]

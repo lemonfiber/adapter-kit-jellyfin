@@ -505,6 +505,28 @@ async fn an_account_shut_meanwhile_is_left_as_it_is() {
     assert_eq!(notes.read().ok(), Some(None));
 }
 
+/// A note that cannot be let go is not settled, so its count is put back once more later.
+#[tokio::test]
+async fn a_note_that_cannot_be_let_go_is_not_settled() {
+    let (client, held, notes, kept) = house("opening-held-on-to", Counting::at(3, 5));
+    let stood = Noted {
+        id: "bea".to_owned(),
+        count: 2,
+    };
+    assert!(notes.write(&stood).is_ok());
+    let allow = |mode| std::fs::set_permissions(kept.path(), std::fs::Permissions::from_mode(mode));
+    assert!(allow(0o500).is_ok());
+
+    let settled = client.settled(&notes).await;
+
+    assert!(allow(0o700).is_ok());
+    assert!(settled.is_err());
+    assert_eq!(now(&held), (2, false));
+    assert_eq!(notes.read().ok(), Some(Some(stood)));
+    assert_eq!(client.settled(&notes).await, Ok(()));
+    assert_eq!(notes.read().ok(), Some(None));
+}
+
 /// An account that is gone by the time its count is put back is left at that.
 #[tokio::test]
 async fn an_account_gone_meanwhile_has_no_count_to_put_back() {

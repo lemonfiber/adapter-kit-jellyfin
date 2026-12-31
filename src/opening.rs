@@ -286,13 +286,7 @@ impl<D: Locking> Server<D> {
         let was = stood.count;
         let right = |now: i64| match answered {
             Answered::Refused if was > 0 => None,
-            Answered::Opened(_) => Some(
-                now + if D::LIMITS.forgets_once_taken {
-                    was
-                } else {
-                    i64::from(was > 0)
-                },
-            ),
+            Answered::Opened(_) => Some(now + forgotten(was, D::LIMITS.forgets_once_taken)),
             Answered::Unclear(_) if was > 0 => Some(was).filter(|was| now < *was),
             Answered::Refused | Answered::Unclear(_) => Some(now - 1),
         };
@@ -390,6 +384,18 @@ fn answered(response: &Response) -> Answered {
     match serde_json::from_str::<Session>(&response.body) {
         Ok(session) if !session.token.is_empty() => Answered::Opened(session.token),
         _ => Answered::Unclear("its sign-in opened no session that reads".to_owned()),
+    }
+}
+
+/// How many of the `was` wrong passwords counted a server forgot on the sign-in that opened:
+/// all of them where it `forgets_all`, the last one otherwise.
+const fn forgotten(was: i64, forgets_all: bool) -> i64 {
+    if forgets_all {
+        was
+    } else if was > 0 {
+        1
+    } else {
+        0
     }
 }
 
