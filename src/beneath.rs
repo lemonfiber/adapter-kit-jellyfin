@@ -35,15 +35,16 @@ impl<T: Serialize + DeserializeOwned> Beneath<T> {
     /// # Errors
     ///
     /// Why it could not be read.
-    pub(crate) fn read(&self) -> Result<Option<T>, String> {
+    pub(crate) fn read(&self) -> std::io::Result<Option<T>> {
         let written = match std::fs::read(self.at()) {
             Ok(written) => written,
             Err(why) if why.kind() == ErrorKind::NotFound => return Ok(None),
             Err(why) => return Err(self.named(&why)),
         };
-        serde_json::from_slice(&written)
-            .map(Some)
-            .map_err(|_| format!("{} is not a note this adapter wrote", self.at().display()))
+        serde_json::from_slice(&written).map(Some).map_err(|_| {
+            let said = format!("{} is not a note this adapter wrote", self.at().display());
+            std::io::Error::new(ErrorKind::InvalidData, said)
+        })
     }
 
     /// Keep `noted` in place of what is kept.
@@ -51,7 +52,7 @@ impl<T: Serialize + DeserializeOwned> Beneath<T> {
     /// # Errors
     ///
     /// Why it could not be written.
-    pub(crate) fn write(&self, noted: &T) -> Result<(), String> {
+    pub(crate) fn write(&self, noted: &T) -> std::io::Result<()> {
         let staged = self.configuration.join(format!("{}.new", self.file));
         let _ = std::fs::remove_file(&staged);
         std::fs::OpenOptions::new()
@@ -73,7 +74,7 @@ impl<T: Serialize + DeserializeOwned> Beneath<T> {
     /// # Errors
     ///
     /// Why it could not be taken away.
-    pub(crate) fn let_go(&self) -> Result<(), String> {
+    pub(crate) fn let_go(&self) -> std::io::Result<()> {
         match std::fs::remove_file(self.at()) {
             Err(why) if why.kind() != ErrorKind::NotFound => Err(self.named(&why)),
             _ => Ok(()),
@@ -86,7 +87,7 @@ impl<T: Serialize + DeserializeOwned> Beneath<T> {
     /// # Errors
     ///
     /// Why it could not be moved.
-    pub(crate) fn set_aside(&self) -> Result<PathBuf, String> {
+    pub(crate) fn set_aside(&self) -> std::io::Result<PathBuf> {
         let aside = self.configuration.join(format!("{}.unread", self.file));
         std::fs::rename(self.at(), &aside).map_err(|why| self.named(&why))?;
         Ok(aside)
@@ -98,8 +99,8 @@ impl<T: Serialize + DeserializeOwned> Beneath<T> {
     }
 
     /// `why`, naming the file.
-    fn named(&self, why: &std::io::Error) -> String {
-        format!("{}: {why}", self.at().display())
+    fn named(&self, why: &std::io::Error) -> std::io::Error {
+        std::io::Error::new(why.kind(), format!("{}: {why}", self.at().display()))
     }
 }
 

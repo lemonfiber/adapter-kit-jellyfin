@@ -16,8 +16,8 @@ use crate::testing::{administrator, header, server, Spoken, BASE, SIGNED_IN, SIG
 struct Nothing;
 
 impl Holding for Nothing {
-    fn credential(&self) -> Result<Credential, String> {
-        Err("nothing written".to_owned())
+    fn credential(&self) -> Result<Credential, &'static str> {
+        Err("nothing written")
     }
 }
 
@@ -238,12 +238,12 @@ async fn a_sign_in_refused_opening_nothing_or_naming_no_account_is_refused() {
 struct ForOne(Result<&'static str, &'static str>);
 
 impl Holding for ForOne {
-    fn credential(&self) -> Result<Credential, String> {
+    fn credential(&self) -> Result<Credential, &'static str> {
         administrator().credential()
     }
 
-    fn server(&self) -> Result<Option<String>, String> {
-        self.0.map(|id| Some(id.to_owned())).map_err(str::to_owned)
+    fn server(&self) -> Result<Option<String>, &'static str> {
+        self.0.map(|id| Some(id.to_owned()))
     }
 }
 

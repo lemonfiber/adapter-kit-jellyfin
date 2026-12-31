@@ -59,7 +59,7 @@ fn a_file_that_is_not_an_object_of_strings_is_refused_without_quoting_it() {
         let refused = Upstream::in_directory(&dir).credential();
         assert_eq!(
             refused,
-            Err("upstream.json is not an object of named strings".to_owned())
+            Err("upstream.json is not an object of named strings")
         );
     }
 }
@@ -68,15 +68,15 @@ fn a_file_that_is_not_an_object_of_strings_is_refused_without_quoting_it() {
 fn a_part_that_is_missing_and_an_empty_name_are_no_credential_and_are_named() {
     let dir = directory("missing-part");
     for (written, missing) in [
-        (r#"{"username":"admin"}"#, "password"),
-        (r#"{"password":""}"#, "username"),
-        (r#"{"username":"","password":"x"}"#, "username"),
+        (r#"{"username":"admin"}"#, "upstream.json names no password"),
+        (r#"{"password":""}"#, "upstream.json names no username"),
+        (
+            r#"{"username":"","password":"x"}"#,
+            "upstream.json names no username",
+        ),
     ] {
         let _ = std::fs::write(dir.join(UPSTREAM_FILE), written);
-        assert_eq!(
-            Upstream::in_directory(&dir).credential(),
-            Err(format!("upstream.json names no {missing}"))
-        );
+        assert_eq!(Upstream::in_directory(&dir).credential(), Err(missing));
     }
 }
 
@@ -134,7 +134,7 @@ fn the_server_a_credential_is_for_is_read_where_lemonfiber_names_one() {
     assert_eq!(administrator_names_no_server(), Ok(None));
 }
 
-fn administrator_names_no_server() -> Result<Option<String>, String> {
+fn administrator_names_no_server() -> Result<Option<String>, &'static str> {
     Credential {
         username: "admin".to_owned(),
         password: a_password(),

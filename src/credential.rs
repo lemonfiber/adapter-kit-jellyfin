@@ -5,8 +5,6 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use lemonfiber_contract::adapter::UPSTREAM_FILE;
-
 const USERNAME: &str = "username";
 
 const PASSWORD: &str = "password";
@@ -47,20 +45,20 @@ pub trait Holding: Send + Sync {
     /// # Errors
     ///
     /// Why no credential is held, in words that name no part of one.
-    fn credential(&self) -> Result<Credential, String>;
+    fn credential(&self) -> Result<Credential, &'static str>;
 
     /// The id the server tells itself apart by, where a sign-in goes to that server alone.
     ///
     /// # Errors
     ///
     /// Why it could not be read, in words that name no part of a credential.
-    fn server(&self) -> Result<Option<String>, String> {
+    fn server(&self) -> Result<Option<String>, &'static str> {
         Ok(None)
     }
 }
 
 impl Holding for Credential {
-    fn credential(&self) -> Result<Credential, String> {
+    fn credential(&self) -> Result<Credential, &'static str> {
         Ok(self.clone())
     }
 }
@@ -78,31 +76,32 @@ impl Upstream {
     }
 
     /// Every part lemonfiber wrote, by its name.
-    fn parts(&self) -> Result<BTreeMap<String, String>, String> {
+    fn parts(&self) -> Result<BTreeMap<String, String>, &'static str> {
         lemonfiber_adapter_kit::upstream_in(&self.0).map_err(|why| {
             if why.kind() == ErrorKind::InvalidData {
-                format!("{UPSTREAM_FILE} is not an object of named strings")
+                "upstream.json is not an object of named strings"
             } else {
-                format!("{UPSTREAM_FILE} could not be read: {why}")
+                "upstream.json could not be read"
             }
         })
     }
 }
 
 impl Holding for Upstream {
-    fn server(&self) -> Result<Option<String>, String> {
+    fn server(&self) -> Result<Option<String>, &'static str> {
         Ok(self.parts()?.remove(SERVER).filter(|id| !id.is_empty()))
     }
 
-    fn credential(&self) -> Result<Credential, String> {
+    fn credential(&self) -> Result<Credential, &'static str> {
         let mut parts = self.parts()?;
-        let named = |name: &str| format!("{UPSTREAM_FILE} names no {name}");
         Ok(Credential {
             username: parts
                 .remove(USERNAME)
                 .filter(|username| !username.is_empty())
-                .ok_or_else(|| named(USERNAME))?,
-            password: parts.remove(PASSWORD).ok_or_else(|| named(PASSWORD))?,
+                .ok_or("upstream.json names no username")?,
+            password: parts
+                .remove(PASSWORD)
+                .ok_or("upstream.json names no password")?,
         })
     }
 }

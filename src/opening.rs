@@ -264,11 +264,11 @@ impl<D: Locking> Server<D> {
 
     /// [`Self::settled`], while nothing else is tried.
     async fn settled_alone(&self, notes: &Notes) -> Result<(), String> {
-        let Some(stood) = notes.read()? else {
+        let Some(stood) = notes.read().map_err(|why| why.to_string())? else {
             return Ok(());
         };
         self.put_back(&stood).await.map_err(|why| why.to_string())?;
-        notes.forget(&stood.id)
+        notes.forget(&stood.id).map_err(|why| why.to_string())
     }
 
     /// Put the count of the account `stood` names at what it was, where it is there and not

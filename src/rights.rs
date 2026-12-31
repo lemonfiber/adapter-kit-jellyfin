@@ -142,14 +142,13 @@ impl Rights {
     /// Put what was reset back as it was, and what to say of `why` it was not.
     async fn back<D: Dialect>(&self, server: &Server<D>, noted: &Noted, why: &Failure) -> Failure {
         self.fails("switching the account off", why);
-        let detail = match self.put_back(server, noted).await {
-            Ok(()) => format!("the reset failed, and nothing was changed: {why}"),
-            Err(_) => format!(
-                "the reset failed, and whether the account is as it was could not be seen. It is \
-                 put back as soon as the media server lets it: {why}"
-            ),
+        let what = if self.put_back(server, noted).await.is_ok() {
+            "the reset failed, and nothing was changed"
+        } else {
+            "the reset failed, and whether the account is as it was could not be seen. It is put \
+             back as soon as the media server lets it"
         };
-        server.endpoint().refused(&detail)
+        server.endpoint().refused_after(what, why)
     }
 
     async fn put_back<D: Dialect>(&self, server: &Server<D>, noted: &Noted) -> Result<(), Failure> {
@@ -190,15 +189,15 @@ impl Rights {
                 self.fails(step.says(), why);
                 let off = server.shut(id).await;
                 let how = if off.is_ok() {
-                    "The account is switched off and does not administer the media server"
+                    "the reset stopped. The account is switched off and does not administer the \
+                     media server. Running the reset again finishes it. It stopped at"
                 } else {
-                    "The account may be switched on without administering the media server, and is \
-                     switched off as soon as the media server lets it"
+                    "the reset stopped. The account may be switched on without administering the \
+                     media server, and is switched off as soon as the media server lets it. \
+                     Running the reset again finishes it. It stopped at"
                 };
-                return Err(server.endpoint().refused(&format!(
-                    "the reset stopped at {}: {why}. {how}. Running it again finishes it",
-                    step.says()
-                )));
+                let stopped = server.endpoint().refused_after(step.says(), why);
+                return Err(server.endpoint().refused_after(how, &stopped));
             }
         }
         done
@@ -393,10 +392,10 @@ impl<D: Locking> Server<D> {
     }
 }
 
-fn unkept<D: Dialect>(server: &Server<D>, why: &str) -> Failure {
-    server.endpoint().refused(&format!(
-        "what is reset could not be noted beside the adapter: {why}"
-    ))
+fn unkept<D: Dialect>(server: &Server<D>, why: &std::io::Error) -> Failure {
+    server
+        .endpoint()
+        .refused_by_the_machine("what is reset could not be noted beside the adapter", why)
 }
 
 #[cfg(test)]

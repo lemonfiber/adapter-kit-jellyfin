@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use lemonfiber_adapter_kit::endpoint::Endpoint;
+use lemonfiber_adapter_kit::guarding::own;
 use lemonfiber_adapter_kit::signing::{Judged, Limits, Signing};
 use lemonfiber_ports::http::{Fetched, Http, Method, Request, Response, JSON};
 use lemonfiber_ports::media::Kind;
@@ -165,10 +166,12 @@ impl<D: Dialect> Server<D> {
     /// A refusal saying why none is held.
     pub fn credential(&self) -> Result<Credential, Failure> {
         self.held.credential().map_err(|why| {
-            self.endpoint.refused(&format!(
-                "this adapter holds no credential for {}: {why}",
-                D::NAME
-            ))
+            self.endpoint.refused_in_parts(&[
+                "this adapter holds no credential for ",
+                D::NAME,
+                ": ",
+                why,
+            ])
         })
     }
 
@@ -283,10 +286,11 @@ impl<D: Dialect> Server<D> {
                 .refused_itself("the sign-in opened no session"));
         }
         if !D::an_account(&session.user.id) {
-            return Err(self.endpoint.refused(&format!(
-                "the sign-in named no account {} could hold",
-                D::NAME
-            )));
+            return Err(self.endpoint.refused_in_parts(&[
+                "the sign-in named no account ",
+                D::NAME,
+                " could hold",
+            ]));
         }
         Ok(Opened {
             token: session.access_token,
@@ -313,10 +317,12 @@ impl<D: Dialect> Server<D> {
     /// A refusal saying why it could not be read.
     pub fn held_for(&self) -> Result<Option<String>, Failure> {
         self.held.server().map_err(|why| {
-            self.endpoint.refused(&format!(
-                "which {} to sign in to is not known: {why}",
-                D::NAME
-            ))
+            self.endpoint.refused_in_parts(&[
+                "which ",
+                D::NAME,
+                " to sign in to is not known: ",
+                why,
+            ])
         })
     }
 
@@ -348,27 +354,28 @@ impl<D: Dialect> Server<D> {
         if self.id().await? == held {
             Ok(())
         } else {
-            Err(self.endpoint.refused(&format!(
-                "another {} answers here than the one lemonfiber was connected to, so nothing \
-                 was signed in to",
-                D::NAME
-            )))
+            Err(self.endpoint.refused_in_parts(&[
+                "another ",
+                D::NAME,
+                " answers here than the one lemonfiber was connected to, so nothing was signed in \
+                 to",
+            ]))
         }
     }
 
     /// A value the server could not hold, named by `what`.
     #[must_use]
-    pub fn misshapen(&self, what: &str) -> Failure {
+    pub fn misshapen(&self, what: &'static str) -> Failure {
         self.endpoint
-            .refused(&format!("that is not {what} {} could hold", D::NAME))
+            .refused_in_parts(&["that is not ", what, " ", D::NAME, " could hold"])
     }
 
     /// What the server does not offer at all, for `detail`.
     #[must_use]
-    pub fn unsupported(detail: &str) -> Failure {
+    pub fn unsupported(detail: &'static str) -> Failure {
         Failure::Unsupported {
             service: D::SERVICE.to_owned(),
-            detail: detail.to_owned(),
+            detail: own(detail),
             behind: None,
         }
     }

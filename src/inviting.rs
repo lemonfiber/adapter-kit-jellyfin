@@ -15,6 +15,7 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_ports::narration::Narrator;
 use lemonfiber_ports::service::{Failure, Member};
 use ring::rand::{SecureRandom as _, SystemRandom};
@@ -35,8 +36,8 @@ const DRAWN_FROM: usize = 16;
 /// What a server does for an account being made.
 #[async_trait]
 pub trait Making: Send + Sync {
-    /// What a failure is blamed on.
-    fn service(&self) -> &'static str;
+    /// Where the server is reached, which every failure is blamed on.
+    fn endpoint(&self) -> &Endpoint;
 
     /// The id the server answers for itself.
     async fn server(&self) -> Result<String, Failure>;
@@ -105,6 +106,18 @@ enum Left {
     Administrator,
 }
 
+impl Left {
+    /// What was done of the account, in words that follow what is said of it.
+    const fn how(self) -> &'static str {
+        match self {
+            Self::Off => "it was signed in to since, so it was switched off and kept",
+            Self::Administrator => {
+                "it administers the media server now, so nothing of it was changed"
+            }
+        }
+    }
+}
+
 impl Noted {
     /// Whether it names no account.
     const fn empty(&self) -> bool {
@@ -117,7 +130,11 @@ impl Attempt {
     fn begun(server: &dyn Making, name: &str, drawn: Option<String>) -> Result<Self, Failure> {
         Ok(Self {
             name: name.to_owned(),
-            drawn: drawn.ok_or_else(|| refused(server, "no name could be drawn at random"))?,
+            drawn: drawn.ok_or_else(|| {
+                server
+                    .endpoint()
+                    .refused_itself("no name could be drawn at random")
+            })?,
             id: None,
             left: None,
         })
@@ -133,12 +150,7 @@ impl Attempt {
 
     /// What the operator is told of what was `left`.
     fn says(&self, left: Left) -> String {
-        let how = match left {
-            Left::Off => "it was signed in to since, so it was switched off and kept",
-            Left::Administrator => {
-                "it administers the media server now, so nothing of it was changed"
-            }
-        };
+        let how = left.how();
         format!(
             "making an account for {} was cut off earlier: {how}. Look at the media server for \
              an account called {} or {}",
@@ -150,6 +162,8 @@ impl Attempt {
 /// The accounts one adapter makes, one at a time.
 pub struct Inviting {
     kept: Beneath<Noted>,
+    /// What the adapter's log is still to say.
+    waiting: std::sync::Mutex<Vec<String>>,
     /// Where a note that could not be read was set aside, until the operator is told.
     unread: std::sync::Mutex<Option<PathBuf>>,
     turn: Mutex<()>,
@@ -161,6 +175,7 @@ impl Inviting {
     pub fn in_directory(configuration: &Path) -> Self {
         Self {
             kept: Beneath::new(configuration, NOTE_FILE),
+            waiting: std::sync::Mutex::default(),
             unread: std::sync::Mutex::default(),
             turn: Mutex::new(()),
         }
@@ -182,16 +197,18 @@ impl Inviting {
         let _turn = self.turn.lock().await;
         if let Some((cut_off, left)) = self.settled(server).await? {
             self.attempted(server, None)?;
-            let says = cut_off.says(left);
-            return Err(refused(
-                server,
-                &format!("{says}. Nobody was invited now, so ask again"),
-            ));
+            self.says(cut_off.says(left));
+            return Err(server.endpoint().refused_in_parts(&[
+                "an account whose making was cut off earlier is still there, and the adapter's \
+                 log names it: ",
+                left.how(),
+                ". Nobody was invited now, so ask again",
+            ]));
         }
         let at = server.server().await?;
         let accounts = server.accounts().await?;
         if accounts.iter().any(|member| same(&member.name, name)) {
-            return Err(taken(server, name));
+            return Err(taken(server));
         }
         let attempt = Attempt::begun(server, name, drawn())?;
         let noted = Noted {
@@ -201,24 +218,27 @@ impl Inviting {
         self.noted(server, &noted)?;
         match self.making(server, attempt, password).await {
             Ok(made) => Ok(made),
-            Err(why) => Err(self.undone(server, name, why).await),
+            Err(why) => Err(self.undone(server, why).await),
         }
     }
 
-    /// Why the account `name` was not made, saying what is left of it where anything is.
-    async fn undone(&self, server: &dyn Making, name: &str, why: Failure) -> Failure {
+    /// Why an account was not made, saying what is left of it where anything is.
+    async fn undone(&self, server: &dyn Making, why: Failure) -> Failure {
         match self.settled(server).await {
             Ok(None) => why,
             Ok(Some((cut_off, left))) => {
                 let _ = self.attempted(server, None);
-                refused(server, &format!("{why}; {}", cut_off.says(left)))
+                self.says(cut_off.says(left));
+                let undone = server.endpoint().refused_after(
+                    "the account was not made whole, and the adapter's log names it",
+                    &why,
+                );
+                server.endpoint().refused_after(left.how(), &undone)
             }
-            Err(_) => refused(
-                server,
-                &format!(
-                    "{why}; an account made for {name} may still be there, and is taken away as \
-                     soon as the media server lets it"
-                ),
+            Err(_) => server.endpoint().refused_after(
+                "the account was not made, and what was made of it may still be there. It is \
+                 taken away as soon as the media server lets it",
+                &why,
             ),
         }
     }
@@ -228,6 +248,11 @@ impl Inviting {
     pub async fn put_right(&self, server: &dyn Making, narrator: &dyn Narrator) {
         let mut said = String::new();
         loop {
+            let waiting: Vec<String> =
+                std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner));
+            for one in waiting {
+                narrator.say(&one).await;
+            }
             let (now, unread) = {
                 let _turn = self.turn.lock().await;
                 let now = match self.settled(server).await {
@@ -250,6 +275,12 @@ impl Inviting {
         }
     }
 
+    /// Have the adapter's log say `what`.
+    fn says(&self, what: String) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.push(what);
+    }
+
     async fn making(
         &self,
         server: &dyn Making,
@@ -266,7 +297,7 @@ impl Inviting {
             let theirs =
                 |member: &Member| same(&member.name, &attempt.name) && !attempt.made(member);
             return Err(if accounts.iter().any(theirs) {
-                taken(server, &attempt.name)
+                taken(server)
             } else {
                 why
             });
@@ -409,11 +440,17 @@ async fn made(server: &dyn Making, attempt: &Attempt) -> Result<Member, Failure>
     accounts
         .into_iter()
         .find(|member| attempt.made(member))
-        .ok_or_else(|| refused(server, "the account just made is not there any more"))
+        .ok_or_else(|| {
+            server
+                .endpoint()
+                .refused_itself("the account just made is not there any more")
+        })
 }
 
-fn taken(server: &dyn Making, name: &str) -> Failure {
-    refused(server, &format!("{name} has an account already"))
+fn taken(server: &dyn Making) -> Failure {
+    server
+        .endpoint()
+        .refused_itself("somebody of that name has an account already")
 }
 
 /// Whether two names are one to a server, which tells them apart whatever their case.
@@ -421,18 +458,10 @@ fn same(one: &str, other: &str) -> bool {
     one.to_lowercase() == other.to_lowercase()
 }
 
-fn refused(server: &dyn Making, detail: &str) -> Failure {
-    Failure::Refused {
-        service: server.service().to_owned(),
-        detail: detail.to_owned(),
-    }
-}
-
-fn unkept(server: &dyn Making, why: &str) -> Failure {
-    refused(
-        server,
-        &format!("the note of an account being made could not be kept: {why}"),
-    )
+fn unkept(server: &dyn Making, why: &std::io::Error) -> Failure {
+    server
+        .endpoint()
+        .refused_by_the_machine("the note of an account being made could not be kept", why)
 }
 
 #[cfg(test)]

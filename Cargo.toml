@@ -10,9 +10,9 @@ description = "What lemonfiber's Jellyfin and Emby adapters share"
 publish = false
 
 [dependencies]
-lemonfiber-adapter-kit = { git = "https://github.com/lemonfiber/lemonfiber", rev = "3cf4565ae207caf5a914b3eb7566143ce3e1072c" }
-lemonfiber-contract = { git = "https://github.com/lemonfiber/lemonfiber", rev = "3cf4565ae207caf5a914b3eb7566143ce3e1072c" }
-lemonfiber-ports = { git = "https://github.com/lemonfiber/lemonfiber", rev = "3cf4565ae207caf5a914b3eb7566143ce3e1072c" }
+lemonfiber-adapter-kit = { git = "https://github.com/lemonfiber/lemonfiber", rev = "274514aaa0a0eded8ffb2bd11c3f9e4fa362135e" }
+lemonfiber-contract = { git = "https://github.com/lemonfiber/lemonfiber", rev = "274514aaa0a0eded8ffb2bd11c3f9e4fa362135e" }
+lemonfiber-ports = { git = "https://github.com/lemonfiber/lemonfiber", rev = "274514aaa0a0eded8ffb2bd11c3f9e4fa362135e" }
 async-trait = "0.1"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
@@ -20,7 +20,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["sync", "time"] }
 
 [dev-dependencies]
-lemonfiber-fixtures = { git = "https://github.com/lemonfiber/lemonfiber", rev = "3cf4565ae207caf5a914b3eb7566143ce3e1072c" }
+lemonfiber-fixtures = { git = "https://github.com/lemonfiber/lemonfiber", rev = "274514aaa0a0eded8ffb2bd11c3f9e4fa362135e" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints.rust]

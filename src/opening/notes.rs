@@ -48,7 +48,7 @@ impl Notes {
     /// # Errors
     ///
     /// Why the note could not be read or taken away.
-    pub fn forget(&self, id: &str) -> Result<(), String> {
+    pub fn forget(&self, id: &str) -> std::io::Result<()> {
         match self.read()? {
             Some(noted) if noted.id == id => self.kept.let_go(),
             _ => Ok(()),
@@ -62,7 +62,7 @@ impl Notes {
     /// # Errors
     ///
     /// Why one that cannot be read could not be set aside.
-    pub(super) fn read(&self) -> Result<Option<Noted>, String> {
+    pub(super) fn read(&self) -> std::io::Result<Option<Noted>> {
         match self.kept.read() {
             Err(_) => self.kept.set_aside().map(|_| None),
             read => read,
@@ -74,7 +74,7 @@ impl Notes {
     /// # Errors
     ///
     /// Why it could not be written.
-    pub(super) fn write(&self, noted: &Noted) -> Result<(), String> {
+    pub(super) fn write(&self, noted: &Noted) -> std::io::Result<()> {
         self.kept.write(noted)
     }
 }

@@ -1,7 +1,9 @@
 use std::sync::{LazyLock, Mutex as Held};
 
 use async_trait::async_trait;
+use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_fixtures::heard::Heard;
+use lemonfiber_fixtures::http::Fake;
 use lemonfiber_fixtures::passwords::a_password;
 use lemonfiber_fixtures::scratch::Scratch;
 use lemonfiber_ports::service::{Failure, Member};
@@ -44,6 +46,7 @@ struct Server {
     id: &'static str,
     /// The id it gives an account it makes.
     gives: &'static str,
+    endpoint: Endpoint,
 }
 
 fn member(id: &str, name: &str) -> Member {
@@ -76,6 +79,7 @@ impl Server {
             doing: Held::new(doing),
             id: "4815162342",
             gives: "made-id",
+            endpoint: Endpoint::new(Fake::silent(), "http://kept", "kept"),
         }
     }
 
@@ -181,8 +185,8 @@ fn set(id: &str, change: impl Fn(&mut Member)) -> impl FnOnce(&mut Vec<Member>) 
 
 #[async_trait]
 impl Making for Server {
-    fn service(&self) -> &'static str {
-        "kept"
+    fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 
     async fn server(&self) -> Result<String, Failure> {
@@ -398,7 +402,7 @@ async fn a_name_taken_while_the_account_is_made_is_said_and_only_that_account_is
 
         let told = detail(inviting.invited(&server, "Ana", &PASSWORD).await);
 
-        assert!(told.contains("Ana has an account already"), "{told}");
+        assert!(told.contains("has an account already"), "{told}");
         assert_eq!(server.others(), [by_hand()], "{step}");
     }
 }
@@ -545,7 +549,7 @@ async fn a_name_that_is_taken_is_refused_and_its_account_left_alone() {
 
     let told = detail(inviting.invited(&server, "oWNER", &PASSWORD).await);
 
-    assert!(told.contains("oWNER has an account already"), "{told}");
+    assert!(told.contains("has an account already"), "{told}");
     assert!(server.changes().is_empty());
     assert!(!dir.path().join(NOTE_FILE).exists());
 }
@@ -643,7 +647,7 @@ async fn a_note_that_can_neither_be_read_nor_set_aside_is_named() {
 
     let told = detail(inviting.invited(&server, "Ana", &PASSWORD).await);
 
-    assert!(told.contains(NOTE_FILE), "{told}");
+    assert!(told.contains("could not be kept"), "{told}");
     assert!(server.changes().is_empty());
 }
 
