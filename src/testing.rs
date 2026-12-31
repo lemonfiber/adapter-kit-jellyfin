@@ -1,7 +1,9 @@
 //! A dialect and a server for the kit's own tests.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use lemonfiber_adapter_kit::signing::{CountedBy, Limits};
 use lemonfiber_fixtures::http::Fake;
 
 use crate::client::{Dialect, Server};
@@ -18,6 +20,15 @@ pub(crate) struct Spoken;
 impl Dialect for Spoken {
     const SERVICE: &str = "spoken";
     const NAME: &str = "Spoken";
+    const LIMITS: Limits = Limits {
+        shuts_out_at: 4,
+        counted_by: CountedBy::Account,
+        counts_for: None,
+        forgets_once_taken: true,
+        at_once: 1,
+        shut_for: Duration::from_secs(130),
+        rates: &[],
+    };
     const SIGNING_IN_HEADER: &str = "X-Signing-In";
     const TOKEN_HEADER: &str = "X-Token";
 

@@ -64,7 +64,7 @@ impl<D: Dialect> Server<D> {
     ) -> Result<Option<Response>, Failure> {
         let path = format!("/Users/{id}/Policy");
         let body = Value::Object(policy.clone()).to_string();
-        let mut last = self.endpoint().refused(UNSTOOD);
+        let mut last = self.endpoint().refused_itself(UNSTOOD);
         for tried in 0..TRIES {
             if tried > 0 {
                 tokio::time::sleep(BETWEEN).await;
@@ -77,7 +77,7 @@ impl<D: Dialect> Server<D> {
             };
             match self.policy(id).await {
                 Ok(now) if stands(&now, policy, moves) => return Ok(None),
-                Ok(_) => last = failed.unwrap_or_else(|| self.endpoint().refused(UNSTOOD)),
+                Ok(_) => last = failed.unwrap_or_else(|| self.endpoint().refused_itself(UNSTOOD)),
                 Err(why) => return Err(failed.unwrap_or(why)),
             }
         }
@@ -125,7 +125,7 @@ impl<D: Dialect> Server<D> {
                 Err(why) => Some(why),
             };
         }
-        Err(failed.unwrap_or_else(|| self.endpoint().refused(UNSTOOD)))
+        Err(failed.unwrap_or_else(|| self.endpoint().refused_itself(UNSTOOD)))
     }
 }
 

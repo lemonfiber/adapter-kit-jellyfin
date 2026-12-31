@@ -12,7 +12,6 @@ pub mod log;
 pub mod opening;
 pub mod playing;
 pub mod recounting;
-mod refused;
 pub mod rights;
 mod sessions;
 pub mod standing;

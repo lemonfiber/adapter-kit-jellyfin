@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use lemonfiber_contract::adapter::{KEY_FILE, UPSTREAM_FILE};
+use lemonfiber_contract::adapter::UPSTREAM_FILE;
 use lemonfiber_fixtures::http::{Answer, Fake};
 use lemonfiber_fixtures::passwords::{a_password, another_password};
 use lemonfiber_fixtures::scratch::Scratch;
@@ -9,7 +9,7 @@ use lemonfiber_ports::http::{Http, Method, Request, Response, Unreachable};
 use lemonfiber_ports::media::Kind;
 use lemonfiber_ports::service::Failure;
 
-use super::{item_type, moment, Server, ADAPTER_DEVICE, PUBLIC_INFO, SIGN_IN};
+use super::{item_type, moment, Dialect as _, Server, ADAPTER_DEVICE, PUBLIC_INFO, SIGN_IN};
 use crate::credential::{Credential, Holding, Upstream};
 use crate::testing::{administrator, header, server, Spoken, BASE, SIGNED_IN, SIGNED_IN_AGAIN};
 
@@ -368,7 +368,6 @@ fn each_kind_is_filed_under_its_item_type() {
 /// A client whose credential lemonfiber writes into a directory, and that directory.
 fn written(name: &str, fake: &Arc<Fake>) -> (Scratch, Server<Spoken>) {
     let dir = Scratch::new(name);
-    let _ = std::fs::write(dir.path().join(KEY_FILE), "a-key");
     holds(&dir, &a_password());
     let held = Arc::new(Upstream::in_directory(dir.path()));
     let client = Server::new(Arc::clone(fake) as _, BASE, held);
@@ -387,6 +386,10 @@ async fn asked(client: &Server<Spoken>) -> Result<u16, Failure> {
         .map(|response| response.status)
 }
 
+fn is_unanswered<T>(answered: &Result<T, Failure>) -> bool {
+    matches!(answered, Err(Failure::Unavailable { .. }))
+}
+
 #[tokio::test]
 async fn a_refused_password_is_sent_once_however_often_the_server_is_asked() {
     let fake = Fake::in_turn(vec![
@@ -395,10 +398,14 @@ async fn a_refused_password_is_sent_once_however_often_the_server_is_asked() {
         Answer::reply(200, "[]"),
     ]);
     let (dir, client) = written("client-refused", &fake);
+    assert!(matches!(
+        asked(&client).await,
+        Err(Failure::Unauthorised { service }) if service == "spoken"
+    ));
     for _ in 0..20 {
         assert!(matches!(
             asked(&client).await,
-            Err(Failure::Unauthorised { service }) if service == "spoken"
+            Err(Failure::Remembered { service }) if service == "spoken"
         ));
     }
     assert_eq!(fake.requests().len(), 1);
@@ -408,8 +415,8 @@ async fn a_refused_password_is_sent_once_however_often_the_server_is_asked() {
     assert!(matches!(asked(&client).await, Ok(200)));
 }
 
-#[tokio::test]
-async fn an_account_that_is_locked_is_no_refused_password() {
+#[tokio::test(start_paused = true)]
+async fn a_server_shut_to_an_account_is_left_alone_for_a_while_and_no_password_is_refused() {
     let fake = Fake::in_turn(vec![
         Answer::reply(403, "locked"),
         Answer::reply(200, SIGNED_IN),
@@ -417,6 +424,11 @@ async fn an_account_that_is_locked_is_no_refused_password() {
     ]);
     let (_dir, client) = written("client-locked", &fake);
     assert!(asked(&client).await.is_err());
+    assert!(is_unanswered(&asked(&client).await));
+    assert_eq!(fake.requests().len(), 1);
+
+    tokio::time::advance(Spoken::LIMITS.shut_for).await;
+
     assert!(matches!(asked(&client).await, Ok(200)));
 }
 
@@ -428,33 +440,68 @@ async fn a_server_that_did_not_answer_is_asked_again() {
         Answer::reply(200, "[]"),
     ]);
     let (_dir, client) = written("client-unreached", &fake);
-    assert!(matches!(
-        asked(&client).await,
-        Err(Failure::Unavailable { .. })
-    ));
+    assert!(is_unanswered(&asked(&client).await));
+    assert!(matches!(asked(&client).await, Ok(200)));
+}
+
+/// A client whose password the server refused once, and takes at the next sign-in.
+async fn refused_once(name: &str) -> (Scratch, Server<Spoken>, Credential) {
+    let fake = Fake::in_turn(vec![
+        Answer::reply(401, ""),
+        Answer::reply(200, SIGNED_IN),
+        Answer::reply(200, "[]"),
+    ]);
+    let (dir, client) = written(name, &fake);
+    assert!(asked(&client).await.is_err());
+    let held = Credential {
+        username: "admin".to_owned(),
+        password: a_password(),
+    };
+    (dir, client, held)
+}
+
+#[tokio::test]
+async fn a_refused_password_is_sent_again_once_the_server_was_given_it() {
+    let (_dir, client, held) = refused_once("client-given").await;
+    client.given(&held);
     assert!(matches!(asked(&client).await, Ok(200)));
 }
 
 #[tokio::test]
-async fn a_password_the_server_takes_after_all_is_sent_again() {
-    for proven in [true, false] {
-        let mut answers = vec![Answer::reply(401, ""), Answer::reply(200, SIGNED_IN)];
-        if proven {
-            answers.push(Answer::reply(200, SIGNED_IN_AGAIN));
-        }
-        answers.push(Answer::reply(200, "[]"));
-        let fake = Fake::in_turn(answers);
-        let (_dir, client) = written("client-taken", &fake);
-        assert!(asked(&client).await.is_err());
-        if proven {
-            let held = Credential {
-                username: "admin".to_owned(),
-                password: a_password(),
-            };
-            assert!(client.signed_in(&held, "a-device").await.is_ok());
-        } else {
-            client.try_again();
-        }
-        assert!(matches!(asked(&client).await, Ok(200)));
+async fn a_refused_password_is_sent_again_where_whether_it_opens_is_asked() {
+    let (_dir, client, held) = refused_once("client-asked").await;
+    client.ask_again(&held);
+    assert!(client.signed_in(&held, "a-device").await.is_ok());
+}
+
+#[tokio::test]
+async fn a_refused_password_is_sent_again_after_the_server_was_away() {
+    let fake = Fake::in_turn(vec![
+        Answer::reply(401, ""),
+        Answer::unreached("starting"),
+        Answer::reply(200, SIGNED_IN),
+        Answer::reply(200, "[]"),
+    ]);
+    let (_dir, client) = written("client-away", &fake);
+    assert!(asked(&client).await.is_err());
+    assert!(!client.answers().await);
+    assert!(matches!(asked(&client).await, Ok(200)));
+}
+
+/// However often it is asked for, a password the server refuses is presented below the number
+/// the server locks the account at.
+#[tokio::test]
+async fn a_password_asked_for_over_and_over_never_locks_the_account() {
+    let fake = Fake::by_path(vec![(SIGN_IN, Answer::reply(401, ""))]);
+    let (_dir, client) = written("client-never-locks", &fake);
+    let held = Credential {
+        username: "admin".to_owned(),
+        password: a_password(),
+    };
+    for _ in 0..20 {
+        client.ask_again(&held);
+        let answered = client.signed_in(&held, "a-device").await;
+        assert!(answered.is_err_and(|why| why.is_unauthorised()));
     }
+    assert_eq!(fake.requests().len(), 3);
 }

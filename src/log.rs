@@ -75,7 +75,7 @@ pub async fn since<D: Dialect>(server: &Server<D>, since: Instant) -> Result<Sin
             0
         };
         if nothing_new > NOTHING_NEW_AT_MOST {
-            return Err(server.endpoint().refused(SAME_AGAIN));
+            return Err(server.endpoint().refused_itself(SAME_AGAIN));
         }
     }
 }

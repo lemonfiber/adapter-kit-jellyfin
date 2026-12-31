@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use lemonfiber_adapter_kit::signing::Limits;
 use lemonfiber_fixtures::http::Fake;
 use lemonfiber_fixtures::scratch::Scratch;
 use lemonfiber_ports::http::{Method, Request, Response, Unreachable};
@@ -17,7 +18,6 @@ const UNANSWERED: u16 = 0;
 impl Locking for Spoken {
     const OWN_PROVIDER: &str = "own";
     const CLOSED_PROVIDER: Option<&str> = Some("closed");
-    const FORGETS: bool = true;
 
     fn locked(policy: &Map<String, Value>) -> bool {
         off_at_its_limit(policy)
@@ -34,6 +34,10 @@ struct Remembering;
 impl Dialect for Remembering {
     const SERVICE: &str = Spoken::SERVICE;
     const NAME: &str = Spoken::NAME;
+    const LIMITS: Limits = Limits {
+        forgets_once_taken: false,
+        ..Spoken::LIMITS
+    };
     const SIGNING_IN_HEADER: &str = Spoken::SIGNING_IN_HEADER;
     const TOKEN_HEADER: &str = Spoken::TOKEN_HEADER;
 
@@ -57,7 +61,6 @@ impl Dialect for Remembering {
 impl Locking for Remembering {
     const OWN_PROVIDER: &str = Spoken::OWN_PROVIDER;
     const CLOSED_PROVIDER: Option<&str> = Spoken::CLOSED_PROVIDER;
-    const FORGETS: bool = false;
 
     fn locked(policy: &Map<String, Value>) -> bool {
         Spoken::locked(policy)

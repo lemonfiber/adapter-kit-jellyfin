@@ -54,9 +54,6 @@ pub trait Locking: Dialect {
     /// The provider that refuses every password, where the server has one.
     const CLOSED_PROVIDER: Option<&str>;
 
-    /// Whether a sign-in that opens puts the account's count of wrong passwords at none.
-    const FORGETS: bool;
-
     /// Whether `policy` says that the account is locked after wrong passwords.
     fn locked(policy: &Map<String, Value>) -> bool;
 
@@ -289,7 +286,13 @@ impl<D: Locking> Server<D> {
         let was = stood.count;
         let right = |now: i64| match answered {
             Answered::Refused if was > 0 => None,
-            Answered::Opened(_) => Some(now + if D::FORGETS { was } else { i64::from(was > 0) }),
+            Answered::Opened(_) => Some(
+                now + if D::LIMITS.forgets_once_taken {
+                    was
+                } else {
+                    i64::from(was > 0)
+                },
+            ),
             Answered::Unclear(_) if was > 0 => Some(was).filter(|was| now < *was),
             Answered::Refused | Answered::Unclear(_) => Some(now - 1),
         };

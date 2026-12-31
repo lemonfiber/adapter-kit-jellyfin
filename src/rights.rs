@@ -368,7 +368,9 @@ impl<D: Dialect> Server<D> {
         };
         let session = self.signed_in(&proving, PROVING_DEVICE).await?;
         if session.user != id {
-            return Err(self.endpoint().refused("it signed in to another account"));
+            return Err(self
+                .endpoint()
+                .refused_itself("it signed in to another account"));
         }
         let leaving = self.request(Method::Post, "/Sessions/Logout", None);
         let left = self

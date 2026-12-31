@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use lemonfiber_adapter_kit::endpoint::Endpoint;
+use lemonfiber_adapter_kit::signing::{Judged, Limits, Signing};
 use lemonfiber_ports::http::{Fetched, Http, Method, Request, Response, JSON};
 use lemonfiber_ports::media::Kind;
 use lemonfiber_ports::service::Failure;
@@ -30,9 +31,11 @@ pub const SETUP_DEVICE: &str = "lemonfiber-setup";
 /// The answers that refuse the session a request carried.
 const REFUSED: [u16; 2] = [401, 403];
 
-/// The answer to a wrong password. An account that is locked or switched off is refused with
-/// another one, whatever the password.
+/// The answer to a wrong password.
 const WRONG: u16 = 401;
+
+/// The answer for an account that is locked or switched off, whatever the password.
+const SHUT: u16 = 403;
 
 /// What one server of the family says in words of its own.
 pub trait Dialect: Send + Sync + 'static {
@@ -41,6 +44,9 @@ pub trait Dialect: Send + Sync + 'static {
 
     /// The server as its project names it, in what a refusal says.
     const NAME: &str;
+
+    /// When the server locks an account after wrong passwords, and for how long.
+    const LIMITS: Limits;
 
     /// The header a sign-in names its client and device in.
     const SIGNING_IN_HEADER: &str;
@@ -77,6 +83,7 @@ pub struct Server<D> {
     http: Arc<dyn Http>,
     held: Arc<dyn Holding>,
     sessions: Sessions,
+    signing: Signing,
     dialect: PhantomData<D>,
 }
 
@@ -89,6 +96,7 @@ impl<D: Dialect> Server<D> {
             http,
             held,
             sessions: Sessions::default(),
+            signing: Signing::new(D::LIMITS),
             dialect: PhantomData,
         }
     }
@@ -101,10 +109,12 @@ impl<D: Dialect> Server<D> {
 
     /// Whether the server itself answers its public information, as its dialect reads it.
     pub async fn answers(&self) -> bool {
-        self.endpoint
-            .send(&self.request(Method::Get, PUBLIC_INFO, None))
-            .await
-            .is_ok_and(|response| response.is_success() && D::answering(&response.body))
+        let asked = self.request(Method::Get, PUBLIC_INFO, None);
+        let answered = self.endpoint.send(&asked).await;
+        if answered.is_err() {
+            self.signing.away();
+        }
+        answered.is_ok_and(|response| response.is_success() && D::answering(&response.body))
     }
 
     /// A request to `path`, its body declared as JSON where there is one.
@@ -202,8 +212,7 @@ impl<D: Dialect> Server<D> {
 
     /// The session held for `credential`, or the one a sign-in opens where none is held but
     /// the one `refused` names. Only one caller signs in at a time, since a server that takes
-    /// a second sign-in from one device ends the session of the first. A credential the server
-    /// refused lately is not sent, and answered as refused.
+    /// a second sign-in from one device ends the session of the first.
     async fn session(
         &self,
         credential: &Credential,
@@ -214,11 +223,6 @@ impl<D: Dialect> Server<D> {
             if refused != Some(held.token.as_str()) {
                 return Ok(held);
             }
-        }
-        if self.held.is_refused_lately(credential) {
-            return Err(Failure::Unauthorised {
-                service: D::SERVICE.to_owned(),
-            });
         }
         let session = self.signed_in(credential, ADAPTER_DEVICE).await?;
         self.sessions.keep(credential, &session);
@@ -239,7 +243,9 @@ impl<D: Dialect> Server<D> {
             .await
     }
 
-    /// The session signing in with `credential` from `device` opens.
+    /// The session signing in with `credential` from `device` opens. A credential the server
+    /// refused before is not presented to it again by itself, so that it does not lock the
+    /// account.
     ///
     /// # Errors
     ///
@@ -259,16 +265,22 @@ impl<D: Dialect> Server<D> {
         request
             .headers
             .push((D::SIGNING_IN_HEADER.to_owned(), D::signing_in(device)));
-        let response = self.endpoint.send(&request).await?;
-        let is_held = || self.held.credential().is_ok_and(|held| held == *credential);
-        if response.status == WRONG && is_held() {
-            self.held.refused(credential);
-        }
+        let response = self
+            .signing
+            .presenting(
+                &credential.presented(),
+                self.endpoint.send(&request),
+                judged,
+            )
+            .await
+            .map_err(|held| self.endpoint.held(held))??;
         let session: Session = self
             .endpoint
             .decode(&response, "the sign-in was not accepted")?;
         if session.access_token.is_empty() {
-            return Err(self.endpoint.refused("the sign-in opened no session"));
+            return Err(self
+                .endpoint
+                .refused_itself("the sign-in opened no session"));
         }
         if !D::an_account(&session.user.id) {
             return Err(self.endpoint.refused(&format!(
@@ -276,19 +288,22 @@ impl<D: Dialect> Server<D> {
                 D::NAME
             )));
         }
-        if is_held() {
-            self.held.accepted();
-        }
         Ok(Opened {
             token: session.access_token,
             user: session.user.id,
         })
     }
 
-    /// Send the credential held again at the next request, though the server refused it lately:
-    /// for whoever just made the account it opens.
-    pub fn try_again(&self) {
-        self.held.accepted();
+    /// Note that the server was given `credential`, so that one it refused before is presented
+    /// again.
+    pub fn given(&self, credential: &Credential) {
+        self.signing.given(&credential.presented());
+    }
+
+    /// Have `credential` presented once more though the server refused it or was shut to it,
+    /// below the number it locks an account at: where whether it opens is what is to be found.
+    pub fn ask_again(&self, credential: &Credential) {
+        self.signing.asked_for(&credential.presented());
     }
 
     /// The id of the server the credential is for, where lemonfiber does not run that server.
@@ -356,6 +371,17 @@ impl<D: Dialect> Server<D> {
             detail: detail.to_owned(),
             behind: None,
         }
+    }
+}
+
+/// What a server's answer to a sign-in says of the credential presented.
+fn judged(answered: &Result<Response, Failure>) -> Judged {
+    match answered {
+        Err(_) => Judged::Away,
+        Ok(response) if response.is_success() => Judged::Taken,
+        Ok(response) if response.status == WRONG => Judged::Refused,
+        Ok(response) if response.status == SHUT => Judged::Shut,
+        Ok(_) => Judged::Nothing,
     }
 }
 
