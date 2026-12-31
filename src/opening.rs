@@ -37,6 +37,9 @@ const DISABLED: &str = "IsDisabled";
 /// What answers the account's sign-in, in its policy.
 const PROVIDER: &str = "AuthenticationProviderId";
 
+/// How often a session a try opened is signed out before it is said to be left open.
+const LEAVINGS: usize = 3;
+
 /// The answer of a server that holds no such account.
 const ABSENT: u16 = 404;
 
@@ -50,6 +53,9 @@ pub trait Locking: Dialect {
 
     /// The provider that refuses every password, where the server has one.
     const CLOSED_PROVIDER: Option<&str>;
+
+    /// Whether a sign-in that opens puts the account's count of wrong passwords at none.
+    const FORGETS: bool;
 
     /// Whether `policy` says that the account is locked after wrong passwords.
     fn locked(policy: &Map<String, Value>) -> bool;
@@ -110,11 +116,14 @@ enum Answered {
     Unclear(String),
 }
 
-/// An account left untried for `why`.
-fn unclear(why: impl Into<String>) -> Opening {
-    Opening::Untried {
-        because: Untried::Unclear { why: why.into() },
-    }
+/// Why an account is left untried that nothing else says.
+fn unclear(why: impl Into<String>) -> Untried {
+    Untried::Unclear { why: why.into() }
+}
+
+/// Why an account the server does not hold is left untried.
+fn absent() -> Untried {
+    unclear("it is not there")
 }
 
 /// Why an account with `policy` is not to be tried, with the wrong passwords counted against
@@ -140,9 +149,21 @@ fn countable<D: Locking>(account: &Account) -> Result<i64, Untried> {
         (Some(wrong), Some(_)) => return Ok(wrong),
         _ => "its count of wrong passwords or the limit to it does not read",
     };
-    Err(Untried::Unclear {
-        why: why.to_owned(),
-    })
+    Err(unclear(why))
+}
+
+/// Note in `notes` that the account `id` had `count` wrong passwords counted.
+fn noted(notes: &Notes, id: &str, count: i64) -> Result<Noted, Untried> {
+    let stood = Noted {
+        id: id.to_owned(),
+        count,
+    };
+    match notes.write(&stood) {
+        Ok(()) => Ok(stood),
+        Err(why) => Err(unclear(format!(
+            "its count of wrong passwords could not be noted: {why}"
+        ))),
+    }
 }
 
 impl<D: Locking> Server<D> {
@@ -159,37 +180,71 @@ impl<D: Locking> Server<D> {
     ) -> Result<Opening, Failure> {
         let _alone = notes.alone().await;
         if let Err(why) = self.settled_alone(notes).await {
-            return Ok(unclear(format!(
+            let because = unclear(format!(
                 "an account tried before still has to get its count of wrong passwords back: {why}"
-            )));
+            ));
+            return Ok(Opening::Untried { because });
         }
-        let Some(account) = self.account(id).await? else {
-            return Ok(unclear("it is not there"));
-        };
-        let wrong = match countable::<D>(&account) {
-            Ok(wrong) => wrong,
+        let (name, stood) = match self.readied(id, notes).await? {
+            Ok(ready) => ready,
             Err(because) => return Ok(Opening::Untried { because }),
         };
-        let stood = Noted {
-            id: id.to_owned(),
-            count: wrong,
+        let answered = self.tried(&name).await?;
+        let left = match &answered {
+            Answered::Opened(token) => self.left(token).await,
+            _ => Ok(()),
         };
-        if let Err(why) = notes.write(&stood) {
-            return Ok(unclear(format!(
-                "its count of wrong passwords could not be noted: {why}"
-            )));
-        }
-        if wrong > 0 {
-            self.recounted(id, |now| Some(now - 1)).await?;
-        }
-        let answered = self.tried(&account.name).await?;
         self.counted_back(&stood, &answered).await?;
         let _ = notes.forget(id);
-        Ok(match answered {
+        left.map(|()| match answered {
             Answered::Opened(_) => Opening::Opens,
             Answered::Refused => Opening::Asks,
-            Answered::Unclear(why) => unclear(why),
+            Answered::Unclear(why) => Opening::Untried {
+                because: unclear(why),
+            },
         })
+    }
+
+    /// The name to sign in to the account `id` with and what `notes` now holds of it, one
+    /// wrong password fewer counted where any was: or why it is not to be tried, with nothing
+    /// changed. It is read again just before the change, which is made of that reading alone.
+    async fn readied(
+        &self,
+        id: &str,
+        notes: &Notes,
+    ) -> Result<Result<(String, Noted), Untried>, Failure> {
+        let (account, count) = match self.countable(id).await? {
+            Ok(read) => read,
+            Err(because) => return Ok(Err(because)),
+        };
+        let mut stood = match noted(notes, id, count) {
+            Ok(stood) => stood,
+            Err(because) => return Ok(Err(because)),
+        };
+        if count > 0 {
+            let read = self.countable(id).await?.and_then(|(again, now)| {
+                stood = noted(notes, id, now)?;
+                Ok((again, now))
+            });
+            match read {
+                Ok((again, now)) if now > 0 => self.counted(id, again, now - 1).await?,
+                Ok(_) => {}
+                Err(because) => {
+                    let _ = notes.forget(id);
+                    return Ok(Err(because));
+                }
+            }
+        }
+        Ok(Ok((account.name, stood)))
+    }
+
+    /// The account `id` with the wrong passwords counted against it, or why it is not to be
+    /// tried.
+    async fn countable(&self, id: &str) -> Result<Result<(Account, i64), Untried>, Failure> {
+        let Some(account) = self.account(id).await? else {
+            return Ok(Err(absent()));
+        };
+        Ok(countable::<D>(&account).map(|count| (account, count)))
     }
 
     /// Put back the count a try that was cut off left changed, as `notes` says: not on an
@@ -235,8 +290,10 @@ impl<D: Locking> Server<D> {
         let right = |now: i64| match answered {
             Answered::Refused if was > 0 => None,
             Answered::Refused => Some(now - 1),
-            Answered::Opened(_) => Some(was).filter(|was| now < *was),
-            Answered::Unclear(_) => Some(was).filter(|was| now != *was),
+            Answered::Opened(_) if D::FORGETS => Some(was + now),
+            Answered::Opened(_) => Some(now + i64::from(was > 0)),
+            Answered::Unclear(_) if was > 0 => Some(was).filter(|was| now < *was),
+            Answered::Unclear(_) => Some(now - 1),
         };
         let account = self.account(&stood.id).await?;
         let is_shut = account.is_some_and(|one| D::locked(&one.policy) || is_off(&one.policy));
@@ -267,13 +324,19 @@ impl<D: Locking> Server<D> {
         id: &str,
         right: impl Fn(i64) -> Option<i64> + Send,
     ) -> Result<(), Failure> {
-        let Some(mut account) = self.account(id).await? else {
+        let Some(account) = self.account(id).await? else {
             return Ok(());
         };
         let now = account.count().unwrap_or_default();
         let Some(wrong) = right(now).filter(|wrong| *wrong >= 0 && *wrong != now) else {
             return Ok(());
         };
+        self.counted(id, account, wrong).await
+    }
+
+    /// Have `wrong` wrong passwords counted against the account `id`, and leave the rest of
+    /// its policy as `account` holds it.
+    async fn counted(&self, id: &str, mut account: Account, wrong: i64) -> Result<(), Failure> {
         account.policy.insert(WRONG_SO_FAR.to_owned(), wrong.into());
         let body = Value::Object(account.policy).to_string();
         let path = format!("/Users/{id}/Policy");
@@ -281,7 +344,7 @@ impl<D: Locking> Server<D> {
         self.endpoint().expect_success(&response)
     }
 
-    /// Sign in once as `name` without a password, ending the session that opens at once.
+    /// Sign in once as `name` without a password.
     async fn tried(&self, name: &str) -> Result<Answered, Failure> {
         let body = serde_json::json!({ "Username": name, "Pw": "" }).to_string();
         let mut request = self.request(Method::Post, SIGN_IN, Some(body));
@@ -290,13 +353,23 @@ impl<D: Locking> Server<D> {
             D::signing_in(TRYING_DEVICE),
         ));
         let response = self.endpoint().send(&request).await?;
-        let answered = answered(&response);
-        if let Answered::Opened(token) = &answered {
-            let leaving = Self::carried(&self.request(Method::Post, SIGN_OUT, None), token);
-            let left = self.endpoint().send(&leaving).await?;
-            self.endpoint().expect_success(&left)?;
+        Ok(answered(&response))
+    }
+
+    /// End the session of `token`, asked again a few times where that fails.
+    async fn left(&self, token: &str) -> Result<(), Failure> {
+        let leaving = Self::carried(&self.request(Method::Post, SIGN_OUT, None), token);
+        let mut left = Ok(());
+        for _ in 0..LEAVINGS {
+            left = match self.endpoint().send(&leaving).await {
+                Ok(response) => self.endpoint().expect_success(&response),
+                Err(why) => Err(why),
+            };
+            if left.is_ok() {
+                break;
+            }
         }
-        Ok(answered)
+        left
     }
 }
 
