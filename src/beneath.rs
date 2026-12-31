@@ -80,6 +80,18 @@ impl<T: Serialize + DeserializeOwned> Beneath<T> {
         }
     }
 
+    /// Move the note out of the way, unread, in place of one moved before, answering where it
+    /// is now.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be moved.
+    pub(crate) fn set_aside(&self) -> Result<PathBuf, String> {
+        let aside = self.configuration.join(format!("{}.unread", self.file));
+        std::fs::rename(self.at(), &aside).map_err(|why| self.named(&why))?;
+        Ok(aside)
+    }
+
     /// Where the note is kept.
     fn at(&self) -> PathBuf {
         self.configuration.join(self.file)
