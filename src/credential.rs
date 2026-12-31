@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use lemonfiber_contract::adapter::UPSTREAM_FILE;
 
+use crate::refused::Refused;
+
 const USERNAME: &str = "username";
 
 const PASSWORD: &str = "password";
@@ -50,6 +52,17 @@ pub trait Holding: Send + Sync {
     fn server(&self) -> Result<Option<String>, String> {
         Ok(None)
     }
+
+    /// Whether the server refused `credential` so lately that it is not sent again yet.
+    fn is_refused_lately(&self, _credential: &Credential) -> bool {
+        false
+    }
+
+    /// The server refused `credential`.
+    fn refused(&self, _credential: &Credential) {}
+
+    /// The server took the credential held.
+    fn accepted(&self) {}
 }
 
 impl Holding for Credential {
@@ -97,6 +110,18 @@ impl Holding for Upstream {
                 .ok_or_else(|| named(USERNAME))?,
             password: parts.remove(PASSWORD).ok_or_else(|| named(PASSWORD))?,
         })
+    }
+
+    fn is_refused_lately(&self, credential: &Credential) -> bool {
+        Refused::in_directory(&self.0).lately(credential)
+    }
+
+    fn refused(&self, credential: &Credential) {
+        Refused::in_directory(&self.0).note(credential);
+    }
+
+    fn accepted(&self) {
+        Refused::in_directory(&self.0).let_go();
     }
 }
 

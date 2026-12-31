@@ -30,6 +30,10 @@ pub const SETUP_DEVICE: &str = "lemonfiber-setup";
 /// The answers that refuse the session a request carried.
 const REFUSED: [u16; 2] = [401, 403];
 
+/// The answer to a wrong password. An account that is locked or switched off is refused with
+/// another one, whatever the password.
+const WRONG: u16 = 401;
+
 /// What one server of the family says in words of its own.
 pub trait Dialect: Send + Sync + 'static {
     /// What every failure is blamed on.
@@ -198,7 +202,8 @@ impl<D: Dialect> Server<D> {
 
     /// The session held for `credential`, or the one a sign-in opens where none is held but
     /// the one `refused` names. Only one caller signs in at a time, since a server that takes
-    /// a second sign-in from one device ends the session of the first.
+    /// a second sign-in from one device ends the session of the first. A credential the server
+    /// refused lately is not sent, and answered as refused.
     async fn session(
         &self,
         credential: &Credential,
@@ -209,6 +214,11 @@ impl<D: Dialect> Server<D> {
             if refused != Some(held.token.as_str()) {
                 return Ok(held);
             }
+        }
+        if self.held.is_refused_lately(credential) {
+            return Err(Failure::Unauthorised {
+                service: D::SERVICE.to_owned(),
+            });
         }
         let session = self.signed_in(credential, ADAPTER_DEVICE).await?;
         self.sessions.keep(credential, &session);
@@ -250,6 +260,10 @@ impl<D: Dialect> Server<D> {
             .headers
             .push((D::SIGNING_IN_HEADER.to_owned(), D::signing_in(device)));
         let response = self.endpoint.send(&request).await?;
+        let is_held = || self.held.credential().is_ok_and(|held| held == *credential);
+        if response.status == WRONG && is_held() {
+            self.held.refused(credential);
+        }
         let session: Session = self
             .endpoint
             .decode(&response, "the sign-in was not accepted")?;
@@ -262,10 +276,19 @@ impl<D: Dialect> Server<D> {
                 D::NAME
             )));
         }
+        if is_held() {
+            self.held.accepted();
+        }
         Ok(Opened {
             token: session.access_token,
             user: session.user.id,
         })
+    }
+
+    /// Send the credential held again at the next request, though the server refused it lately:
+    /// for whoever just made the account it opens.
+    pub fn try_again(&self) {
+        self.held.accepted();
     }
 
     /// The id of the server the credential is for, where lemonfiber does not run that server.
