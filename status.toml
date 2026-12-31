@@ -1,0 +1,18 @@
+# What this repository implements, one row per requirement (OPS-R74).
+#
+# `done` means this repository's share of the requirement is finished, `partial` that
+# its share is started and not finished, `open` that nothing here meets it yet. A
+# requirement is met only where a searched repository records it `done` and none
+# records it `partial` or `open` (ADR-0065). The release gate reads this file; a change
+# to whether a requirement is met changes its row.
+#
+# The share here is what the Jellyfin and Emby adapters do alike. What one of them alone
+# does, and what the core does with either, is in its own repository's file.
+
+requirement = [
+  { id = "ARCH-R1028", state = "done", evidence = ["src/opening.rs", "src/opening/tests.rs::a_try_leaves_the_count_as_it_was_and_locks_nobody", "src/opening/tests.rs::an_account_not_to_be_tried_is_said_as_what_it_is", "src/opening/tests.rs::a_session_a_try_opens_is_ended_or_said_to_stay_open", "src/opening/tests.rs::a_try_that_was_cut_off_is_settled_before_anything_else"] },
+  { id = "ARCH-R1030", state = "done", evidence = ["src/inviting.rs", "src/rights.rs", "src/inviting/tests.rs::an_account_whose_making_stops_at_any_change_is_taken_away_at_once", "src/rights/tests.rs::an_administrator_opens_with_the_new_password_alone_and_keeps_the_right", "src/rights/tests.rs::a_reset_stopped_at_any_step_is_as_before_or_off_and_the_same_reset_finishes_it"] },
+  { id = "ARCH-R1062", state = "done", evidence = ["src/client.rs", "src/client/tests.rs::another_server_or_one_that_does_not_say_is_signed_in_to_by_nothing", "src/client/tests.rs::a_credential_for_one_server_is_sent_once_that_server_answers"] },
+  { id = "ARCH-R1134", state = "partial", evidence = ["src/client.rs", "src/client/tests.rs::a_refused_password_is_sent_once_however_often_the_server_is_asked", "src/client/tests.rs::a_password_asked_for_over_and_over_never_locks_the_account"] },
+  { id = "D6-R28", state = "done", evidence = ["src/inviting.rs", "src/inviting/tests.rs::an_account_has_the_name_of_whoever_is_invited_only_once_it_holds_its_password"] },
+]
