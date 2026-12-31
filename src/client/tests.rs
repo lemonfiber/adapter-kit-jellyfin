@@ -7,7 +7,7 @@ use lemonfiber_fixtures::passwords::{a_password, another_password};
 use lemonfiber_fixtures::scratch::Scratch;
 use lemonfiber_ports::http::{Http, Method, Request, Response, Unreachable};
 use lemonfiber_ports::media::Kind;
-use lemonfiber_ports::service::Failure;
+use lemonfiber_ports::service::{ClosedBy, Failure};
 
 use super::{item_type, moment, Dialect as _, Server, ADAPTER_DEVICE, PUBLIC_INFO, SIGN_IN};
 use crate::credential::{Credential, Holding, Upstream};
@@ -416,20 +416,33 @@ async fn a_refused_password_is_sent_once_however_often_the_server_is_asked() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_server_shut_to_an_account_is_left_alone_for_a_while_and_no_password_is_refused() {
-    let fake = Fake::in_turn(vec![
-        Answer::reply(403, "locked"),
-        Answer::reply(200, SIGNED_IN),
-        Answer::reply(200, "[]"),
-    ]);
-    let (_dir, client) = written("client-locked", &fake);
-    assert!(asked(&client).await.is_err());
-    assert!(is_unanswered(&asked(&client).await));
-    assert_eq!(fake.requests().len(), 1);
+async fn a_closed_account_is_left_alone_for_a_while_and_said_to_be_closed_all_the_while() {
+    for (said, by, opens) in [
+        ("locked", ClosedBy::Locked, "wait"),
+        ("off", ClosedBy::SwitchedOff, "switch it on"),
+        ("neither", ClosedBy::NotTold, "switch it on"),
+    ] {
+        let fake = Fake::in_turn(vec![
+            Answer::reply(403, said),
+            Answer::reply(200, SIGNED_IN),
+            Answer::reply(200, "[]"),
+        ]);
+        let (_dir, client) = written("client-closed", &fake);
+        for _ in 0..3 {
+            let answered = asked(&client).await;
+            assert!(
+                matches!(&answered, Err(Failure::Closed { service, closed })
+                    if service == "spoken" && closed.by == by && closed.opens == opens
+                        && closed.until.is_none()),
+                "{said}: {answered:?}"
+            );
+        }
+        assert_eq!(fake.requests().len(), 1);
 
-    tokio::time::advance(Spoken::LIMITS.shut_for).await;
+        tokio::time::advance(Spoken::LIMITS.shut_for).await;
 
-    assert!(matches!(asked(&client).await, Ok(200)));
+        assert!(matches!(asked(&client).await, Ok(200)));
+    }
 }
 
 #[tokio::test]

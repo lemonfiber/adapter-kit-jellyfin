@@ -2,15 +2,16 @@
 //! administrator's account on rather than a key, each server told apart by its
 //! [`Dialect`].
 
+use std::collections::HashMap;
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_adapter_kit::guarding::own;
-use lemonfiber_adapter_kit::signing::{Judged, Limits, Signing};
+use lemonfiber_adapter_kit::signing::{Held, Judged, Limits, Signing};
 use lemonfiber_ports::http::{Fetched, Http, Method, Request, Response, JSON};
 use lemonfiber_ports::media::Kind;
-use lemonfiber_ports::service::Failure;
+use lemonfiber_ports::service::{Closed, ClosedBy, Failure};
 use serde::Deserialize;
 
 use crate::credential::{Credential, Holding};
@@ -36,7 +37,7 @@ const REFUSED: [u16; 2] = [401, 403];
 const WRONG: u16 = 401;
 
 /// The answer for an account that is locked or switched off, whatever the password.
-const SHUT: u16 = 403;
+pub const SHUT: u16 = 403;
 
 /// What one server of the family says in words of its own.
 pub trait Dialect: Send + Sync + 'static {
@@ -67,6 +68,12 @@ pub trait Dialect: Send + Sync + 'static {
 
     /// Whether `body`, the server's public information, says the server itself answers.
     fn answering(body: &str) -> bool;
+
+    /// What closed an account, by `said`, the server's answer to a sign-in to it.
+    fn closed_by(said: &str) -> ClosedBy;
+
+    /// What opens an account closed `by` that, as an instruction to an operator.
+    fn opens(by: ClosedBy) -> &'static str;
 }
 
 /// A session a sign-in opened: its token, and the account it is for.
@@ -85,6 +92,8 @@ pub struct Server<D> {
     held: Arc<dyn Holding>,
     sessions: Sessions,
     signing: Signing,
+    /// What closed each account the server was shut to at its last sign-in, by its name.
+    closed: Mutex<HashMap<String, ClosedBy>>,
     dialect: PhantomData<D>,
 }
 
@@ -98,6 +107,7 @@ impl<D: Dialect> Server<D> {
             held,
             sessions: Sessions::default(),
             signing: Signing::new(D::LIMITS),
+            closed: Mutex::default(),
             dialect: PhantomData,
         }
     }
@@ -253,8 +263,9 @@ impl<D: Dialect> Server<D> {
     /// # Errors
     ///
     /// Where the sign-in is refused, opens no session, names no account the server could
-    /// hold, or nothing answers; and where another server answers than the one the credential
-    /// is for, which is sent nothing.
+    /// hold, or nothing answers; [`Failure::Closed`] where the account is locked or switched
+    /// off, also while it is not asked again for that; and where another server answers than
+    /// the one the credential is for, which is sent nothing.
     pub async fn signed_in(
         &self,
         credential: &Credential,
@@ -276,7 +287,12 @@ impl<D: Dialect> Server<D> {
                 judged,
             )
             .await
-            .map_err(|held| self.endpoint.held(held))??;
+            .map_err(|held| self.still_held(credential, held))??;
+        if response.status == SHUT {
+            let by = D::closed_by(&response.body);
+            self.shut_to().insert(credential.username.clone(), by);
+            return Err(Self::closed(by));
+        }
         let session: Session = self
             .endpoint
             .decode(&response, "the sign-in was not accepted")?;
@@ -296,6 +312,37 @@ impl<D: Dialect> Server<D> {
             token: session.access_token,
             user: session.user.id,
         })
+    }
+
+    fn shut_to(&self) -> std::sync::MutexGuard<'_, HashMap<String, ClosedBy>> {
+        self.closed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Why `credential` was not presented: what closed its account, where that is why.
+    fn still_held(&self, credential: &Credential, held: Held) -> Failure {
+        let by = self.shut_to().get(&credential.username).copied();
+        match (held, by) {
+            (Held::Shut, Some(by)) => Self::closed(by),
+            (held, _) => self.endpoint.held(held),
+        }
+    }
+
+    /// An account closed by what `said`, the server's answer to a sign-in to it, tells.
+    #[must_use]
+    pub fn shut(said: &str) -> Failure {
+        Self::closed(D::closed_by(said))
+    }
+
+    /// An account closed `by` that.
+    fn closed(by: ClosedBy) -> Failure {
+        Failure::Closed {
+            service: D::SERVICE.to_owned(),
+            closed: Closed {
+                by,
+                until: None,
+                opens: own(D::opens(by)),
+            },
+        }
     }
 
     /// Note that the server was given `credential`, so that one it refused before is presented

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use lemonfiber_adapter_kit::signing::{CountedBy, Limits};
 use lemonfiber_fixtures::http::Fake;
+use lemonfiber_ports::service::ClosedBy;
 
 use crate::client::{Dialect, Server};
 use crate::credential::Credential;
@@ -46,6 +47,21 @@ impl Dialect for Spoken {
 
     fn answering(body: &str) -> bool {
         body == "up"
+    }
+
+    fn closed_by(said: &str) -> ClosedBy {
+        match said {
+            "locked" => ClosedBy::Locked,
+            "off" => ClosedBy::SwitchedOff,
+            _ => ClosedBy::NotTold,
+        }
+    }
+
+    fn opens(by: ClosedBy) -> &'static str {
+        match by {
+            ClosedBy::Locked => "wait",
+            ClosedBy::SwitchedOff | ClosedBy::NotTold => "switch it on",
+        }
     }
 }
 

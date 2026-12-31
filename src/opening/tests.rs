@@ -5,7 +5,7 @@ use lemonfiber_adapter_kit::signing::Limits;
 use lemonfiber_fixtures::http::Fake;
 use lemonfiber_fixtures::scratch::Scratch;
 use lemonfiber_ports::http::{Method, Request, Response, Unreachable};
-use lemonfiber_ports::service::{Opening, Untried};
+use lemonfiber_ports::service::{ClosedBy, Opening, Untried};
 use serde_json::{json, Map, Value};
 
 use super::{limit_named, off_at_its_limit, Locking, Noted, Notes, TRIED_FILE};
@@ -55,6 +55,14 @@ impl Dialect for Remembering {
 
     fn answering(body: &str) -> bool {
         Spoken::answering(body)
+    }
+
+    fn closed_by(said: &str) -> ClosedBy {
+        Spoken::closed_by(said)
+    }
+
+    fn opens(by: ClosedBy) -> &'static str {
+        Spoken::opens(by)
     }
 }
 

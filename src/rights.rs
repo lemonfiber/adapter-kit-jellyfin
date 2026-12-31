@@ -365,7 +365,10 @@ impl<D: Dialect> Server<D> {
             username: name.to_owned(),
             password: password.to_owned(),
         };
-        let session = self.signed_in(&proving, PROVING_DEVICE).await?;
+        let session = match self.signed_in(&proving, PROVING_DEVICE).await {
+            Err(Failure::Closed { .. }) => return Err(self.endpoint().unauthorised()),
+            signed => signed?,
+        };
         if session.user != id {
             return Err(self
                 .endpoint()

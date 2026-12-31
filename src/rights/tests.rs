@@ -113,7 +113,10 @@ impl Kept {
             (Method::Post, "/Users/AuthenticateByName") => {
                 let ours = text("Username") == "admin" && text("Pw") == administrator().password;
                 let theirs = text("Username") == "ana" && text("Pw") == room.password;
-                if theirs && (room.off || is_odd(Odd::OutsideItsHours)) || !(ours || theirs) {
+                if theirs && is_odd(Odd::OutsideItsHours) {
+                    return (403, String::new());
+                }
+                if theirs && room.off || !(ours || theirs) {
                     return (401, String::new());
                 }
                 let user = match (ours, is_odd(Odd::Mistakes)) {
