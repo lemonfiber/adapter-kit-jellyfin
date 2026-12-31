@@ -354,6 +354,7 @@ impl<D: Dialect> Server<D> {
         Failure::Unsupported {
             service: D::SERVICE.to_owned(),
             detail: detail.to_owned(),
+            behind: None,
         }
     }
 }

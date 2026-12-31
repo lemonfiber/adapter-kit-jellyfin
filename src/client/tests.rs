@@ -331,7 +331,7 @@ fn what_the_server_could_not_hold_or_does_not_offer_is_named_in_its_words() {
     ));
     assert!(matches!(
         Server::<Spoken>::unsupported("never"),
-        Failure::Unsupported { service, detail } if service == "spoken" && detail == "never"
+        Failure::Unsupported { service, detail, behind: None } if service == "spoken" && detail == "never"
     ));
 }
 
