@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -28,17 +30,31 @@ struct Room {
     sessions: usize,
 }
 
+/// What the server does otherwise than one that takes a reset.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Odd {
+    /// It holds the account no more.
+    Gone,
+    /// It does not say what the account is allowed.
+    Unread,
+    /// It does not let the right be taken.
+    KeepsTheRight,
+    /// It refuses to give the right back.
+    WithholdsTheRight,
+    /// It lets nobody sign in as the account.
+    OutsideItsHours,
+    /// It signs the account in as somebody else.
+    Mistakes,
+}
+
 struct Kept {
     room: Room,
     changes: usize,
     /// The first change it answers with a failure and does not make, and how many it does so.
     breaks: (usize, usize),
-    /// Whether it holds the account no more.
-    gone: bool,
-    /// Whether it lets the right be taken.
-    keeps_the_right: bool,
-    /// Whether it lets nobody sign in as the account.
-    outside_its_hours: bool,
+    odd: Option<Odd>,
+    /// The directory that is gone once it switches the account off.
+    loses: Option<PathBuf>,
 }
 
 type Shared = Arc<Mutex<Kept>>;
@@ -67,9 +83,8 @@ fn house(room: Room) -> Shared {
         room,
         changes: 0,
         breaks: (0, 0),
-        gone: false,
-        keeps_the_right: false,
-        outside_its_hours: false,
+        odd: None,
+        loses: None,
     }))
 }
 
@@ -91,21 +106,27 @@ impl Kept {
             let held = body.get(key).and_then(serde_json::Value::as_str);
             held.unwrap_or_default().to_owned()
         };
+        let is_odd = |odd: Odd| self.odd == Some(odd);
         let room = &mut self.room;
         match (request.method, path) {
             (Method::Get, "/System/Info/Public") => (200, json!({ "Id": room.id }).to_string()),
             (Method::Post, "/Users/AuthenticateByName") => {
                 let ours = text("Username") == "admin" && text("Pw") == administrator().password;
                 let theirs = text("Username") == "ana" && text("Pw") == room.password;
-                if theirs && (room.off || self.outside_its_hours) || !(ours || theirs) {
+                if theirs && (room.off || is_odd(Odd::OutsideItsHours)) || !(ours || theirs) {
                     return (401, String::new());
                 }
-                let user = if ours { "admin-1" } else { ANA };
+                let user = match (ours, is_odd(Odd::Mistakes)) {
+                    (true, _) => "admin-1",
+                    (false, true) => "admin-3",
+                    (false, false) => ANA,
+                };
                 let session = json!({ "AccessToken": "token", "User": { "Id": user } });
                 (200, session.to_string())
             }
             (Method::Post, "/Sessions/Logout") => (204, String::new()),
-            _ if self.gone => (404, String::new()),
+            _ if is_odd(Odd::Gone) => (404, String::new()),
+            (Method::Get, _) if is_odd(Odd::Unread) => (500, String::new()),
             (Method::Get, _) => {
                 let policy = json!({
                     "IsAdministrator": room.administers, "IsDisabled": room.off,
@@ -127,8 +148,14 @@ impl Kept {
                     return (204, String::new());
                 }
                 let shuts = room.administers && is("IsDisabled");
-                if shuts || (self.keeps_the_right && !is("IsAdministrator")) {
+                let takes = is_odd(Odd::KeepsTheRight) && !is("IsAdministrator");
+                let gives =
+                    is_odd(Odd::WithholdsTheRight) && !room.administers && is("IsAdministrator");
+                if shuts || takes || gives {
                     return (403, String::new());
+                }
+                if let Some(lost) = self.loses.take_if(|_| is("IsDisabled")) {
+                    let _ = std::fs::remove_dir_all(lost);
                 }
                 room.administers = is("IsAdministrator");
                 room.off = is("IsDisabled");
@@ -225,7 +252,7 @@ async fn a_reset_stopped_at_any_step_is_as_before_or_off_and_the_same_reset_fini
             "at {cut}: {told:?}"
         );
         let note = std::fs::read_to_string(dir.path().join(NOTE_FILE)).unwrap_or_default();
-        assert!(!note.is_empty(), "at {cut}");
+        assert_eq!(note.is_empty(), cut == 0, "at {cut}");
         assert!(!note.contains(&a_password()) && !note.contains(&another_password()));
 
         seen(&house, |kept| kept.breaks = (0, 0));
@@ -263,7 +290,7 @@ async fn a_reset_stopped_at_any_step_is_as_before_or_off_and_the_same_reset_fini
 async fn a_right_that_is_not_let_go_leaves_the_account_as_it_was() {
     let dir = Scratch::new("rights-kept");
     let house = house(before());
-    seen(&house, |kept| kept.keeps_the_right = true);
+    seen(&house, |kept| kept.odd = Some(Odd::KeepsTheRight));
     let ours = adapter(&dir, &house);
     let told = ours.reset().await.err().unwrap_or_default();
     assert!(told.contains("nothing was changed"), "{told}");
@@ -280,7 +307,7 @@ async fn a_right_that_is_not_let_go_leaves_the_account_as_it_was() {
 async fn an_account_the_new_password_does_not_open_stays_off_without_the_right() {
     let dir = Scratch::new("rights-hours");
     let house = house(before());
-    seen(&house, |kept| kept.outside_its_hours = true);
+    seen(&house, |kept| kept.odd = Some(Odd::OutsideItsHours));
     let ours = adapter(&dir, &house);
     let told = ours.reset().await.err().unwrap_or_default();
     assert!(
@@ -291,7 +318,7 @@ async fn an_account_the_new_password_does_not_open_stays_off_without_the_right()
     assert!(left.off && !left.administers, "{left:?}");
 
     seen(&house, |kept| {
-        kept.outside_its_hours = false;
+        kept.odd = None;
         kept.room.off = false;
     });
     assert_eq!(ours.passing().await.len(), 2);
@@ -300,11 +327,92 @@ async fn an_account_the_new_password_does_not_open_stays_off_without_the_right()
     assert_eq!(room(&house), after());
 }
 
+/// An account that could not be switched off and that the server does not take back is said to
+/// be in doubt, and is put back once the server lets it.
+#[tokio::test(start_paused = true)]
+async fn an_account_the_server_does_not_take_back_is_put_back_once_it_does() {
+    let dir = Scratch::new("rights-withheld");
+    let house = house(before());
+    seen(&house, |kept| {
+        kept.breaks = (1, 5);
+        kept.odd = Some(Odd::WithholdsTheRight);
+    });
+    let ours = adapter(&dir, &house);
+    let told = ours.reset().await.err().unwrap_or_default();
+    assert!(told.contains("could not be seen"), "{told}");
+    assert!(!room(&house).administers);
+    assert!(ours.rights.owes(ANA));
+    let said = ours.passing().await;
+    assert!(
+        said.iter().any(|one| one.contains("not put right yet")),
+        "{said:?}"
+    );
+
+    seen(&house, |kept| kept.odd = None);
+    assert!(ours.passing().await.is_empty());
+    assert_eq!(room(&house), before());
+    assert!(!ours.rights.owes(ANA));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_account_that_cannot_be_noted_as_off_is_put_back() {
+    let dir = Scratch::new("rights-lost");
+    let house = house(before());
+    seen(&house, |kept| kept.loses = Some(dir.path().to_path_buf()));
+    let ours = adapter(&dir, &house);
+    let told = ours.reset().await.err().unwrap_or_default();
+    assert!(
+        told.contains("nothing was changed") && told.contains("could not be noted"),
+        "{told}"
+    );
+    assert_eq!(room(&house), before());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_to_another_account_proves_nothing_and_leaves_it_off() {
+    let dir = Scratch::new("rights-mistaken");
+    let house = house(before());
+    seen(&house, |kept| kept.odd = Some(Odd::Mistakes));
+    let ours = adapter(&dir, &house);
+    let told = ours.reset().await.err().unwrap_or_default();
+    assert!(told.contains("another account"), "{told}");
+    let left = room(&house);
+    assert!(left.off && !left.administers, "{left:?}");
+    assert!(ours.rights.owes(ANA));
+}
+
 /// Leave the reset of `ANA` cut off once the account is off.
 async fn cut_off(dir: &Scratch, house: &Shared) {
     seen(house, |kept| kept.breaks = (2, usize::MAX));
     assert!(adapter(dir, house).reset().await.is_err());
     seen(house, |kept| kept.breaks = (0, 0));
+}
+
+/// A reset run again where the server does not say what the account is changes nothing more, and
+/// says that the account may not be off.
+#[tokio::test(start_paused = true)]
+async fn a_reset_run_again_goes_no_further_than_an_account_seen_to_be_off() {
+    let dir = Scratch::new("rights-unseen");
+    let house = house(before());
+    cut_off(&dir, &house).await;
+    let left = room(&house);
+    let changes = seen(&house, |kept| {
+        kept.odd = Some(Odd::Unread);
+        kept.changes
+    });
+    let ours = adapter(&dir, &house);
+    let told = ours.reset().await.err().unwrap_or_default();
+    assert!(
+        told.contains("seeing that the account is off") && told.contains("may be switched on"),
+        "{told}"
+    );
+    assert_eq!(room(&house), left);
+    assert_eq!(seen(&house, |kept| kept.changes), changes);
+    assert!(ours.rights.owes(ANA));
+
+    seen(&house, |kept| kept.odd = None);
+    assert_eq!(ours.reset().await, Ok(()));
+    assert_eq!(room(&house), after());
 }
 
 #[tokio::test(start_paused = true)]
@@ -329,7 +437,7 @@ type Change = fn(&mut Kept);
 async fn a_note_that_is_over_is_let_go() {
     let ways: [(&str, Change); 3] = [
         ("another server", |kept| kept.room.id = "there"),
-        ("the account is gone", |kept| kept.gone = true),
+        ("the account is gone", |kept| kept.odd = Some(Odd::Gone)),
         ("the right was given back", |kept| {
             kept.room.administers = true;
             kept.room.off = false;
@@ -361,6 +469,46 @@ async fn a_note_that_cannot_be_read_is_set_aside_and_said() {
         "{said:?}"
     );
     assert_eq!(ours.reset().await, Ok(()));
+}
+
+/// A note that is over and cannot be taken away is said to wait, and goes once it can.
+#[tokio::test(start_paused = true)]
+async fn a_note_that_cannot_be_let_go_is_said_and_goes_later() {
+    let dir = Scratch::new("rights-stuck");
+    let house = house(before());
+    cut_off(&dir, &house).await;
+    seen(&house, |kept| kept.room.id = "there");
+    let ours = adapter(&dir, &house);
+    let allow = |mode: u32| {
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).is_ok()
+    };
+    assert!(allow(0o500));
+    let said = ours.passing().await;
+    assert!(allow(0o700));
+    assert!(
+        matches!(said.as_slice(), [one] if one.contains("could not be noted")),
+        "{said:?}"
+    );
+    assert!(ours.rights.owes(ANA));
+
+    assert!(ours.passing().await.is_empty());
+    assert!(!ours.rights.owes(ANA));
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_changed_where_an_unreadable_note_cannot_be_set_aside() {
+    let dir = Scratch::new("rights-in-the-way");
+    let _ = std::fs::write(dir.path().join(NOTE_FILE), "{");
+    let in_the_way = dir.path().join(format!("{NOTE_FILE}.unread"));
+    assert!(std::fs::create_dir(in_the_way).is_ok());
+    let house = house(before());
+    let told = adapter(&dir, &house).reset().await;
+    assert!(
+        told.as_ref()
+            .is_err_and(|told| told.contains("could not be noted")),
+        "{told:?}"
+    );
+    assert_eq!(room(&house), before());
 }
 
 #[tokio::test(start_paused = true)]

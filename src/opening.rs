@@ -289,11 +289,9 @@ impl<D: Locking> Server<D> {
         let was = stood.count;
         let right = |now: i64| match answered {
             Answered::Refused if was > 0 => None,
-            Answered::Refused => Some(now - 1),
-            Answered::Opened(_) if D::FORGETS => Some(was + now),
-            Answered::Opened(_) => Some(now + i64::from(was > 0)),
+            Answered::Opened(_) => Some(now + if D::FORGETS { was } else { i64::from(was > 0) }),
             Answered::Unclear(_) if was > 0 => Some(was).filter(|was| now < *was),
-            Answered::Unclear(_) => Some(now - 1),
+            Answered::Refused | Answered::Unclear(_) => Some(now - 1),
         };
         let account = self.account(&stood.id).await?;
         let is_shut = account.is_some_and(|one| D::locked(&one.policy) || is_off(&one.policy));

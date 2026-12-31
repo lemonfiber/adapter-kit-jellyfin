@@ -3,13 +3,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use lemonfiber_fixtures::http::Fake;
 use lemonfiber_fixtures::scratch::Scratch;
-use lemonfiber_ports::http::{Method, Request, Response};
+use lemonfiber_ports::http::{Method, Request, Response, Unreachable};
 use lemonfiber_ports::service::{Opening, Untried};
 use serde_json::{json, Map, Value};
 
 use super::{limit_named, off_at_its_limit, Locking, Noted, Notes, TRIED_FILE};
 use crate::client::{Dialect, Server};
 use crate::testing::{administrator, header, Spoken, BASE, SIGNED_IN};
+
+/// The status standing for no answer at all.
+const UNANSWERED: u16 = 0;
 
 impl Locking for Spoken {
     const OWN_PROVIDER: &str = "own";
@@ -89,6 +92,8 @@ struct Counting {
     after: i64,
     /// How many sign-outs fail before one is taken.
     stuck: usize,
+    /// Whether one that fails is not answered at all.
+    silent: bool,
     /// What each sign-in as her called its device.
     devices: Vec<String>,
 }
@@ -115,6 +120,7 @@ impl Counting {
             before: (0, 0),
             after: 0,
             stuck: 0,
+            silent: false,
             devices: Vec::new(),
         }
     }
@@ -154,7 +160,7 @@ impl Counting {
         if request.url.ends_with("/Sessions/Logout") {
             if self.stuck > 0 {
                 self.stuck -= 1;
-                return (503, String::new());
+                return (if self.silent { UNANSWERED } else { 503 }, String::new());
             }
             self.left += 1;
             return (204, String::new());
@@ -216,6 +222,9 @@ fn house_of<D: Dialect>(
         let mut held = answering.lock().unwrap_or_else(PoisonError::into_inner);
         let (status, body) = held.answered(&request);
         Box::pin(async move {
+            if status == UNANSWERED {
+                return Err(Unreachable::once(&request.url, "nothing answers"));
+            }
             Ok(Response {
                 status,
                 headers: Vec::new(),
@@ -374,10 +383,16 @@ async fn an_account_is_read_again_before_its_count_is_lowered() {
 /// fails: one that stays open is said, without its token and with the count put back.
 #[tokio::test]
 async fn a_session_a_try_opens_is_ended_or_said_to_stay_open() {
-    for (stuck, ends) in [(2, true), (usize::MAX, false)] {
+    for (stuck, silent, ends) in [
+        (2, false, true),
+        (2, true, true),
+        (usize::MAX, false, false),
+        (usize::MAX, true, false),
+    ] {
         let counting = Counting {
             is_open: true,
             stuck,
+            silent,
             ..Counting::at(2, 5)
         };
         let (client, held, notes, _kept) = house("opening-left", counting);
