@@ -12,6 +12,7 @@ pub mod log;
 pub mod opening;
 pub mod playing;
 pub mod recounting;
+pub mod rights;
 mod sessions;
 pub mod standing;
 
