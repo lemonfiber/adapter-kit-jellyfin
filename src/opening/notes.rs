@@ -55,13 +55,18 @@ impl Notes {
         }
     }
 
-    /// The note kept, or nothing where none is.
+    /// The note kept, or nothing where none is. One that cannot be read is set aside and
+    /// counts as none: what it held is one account's count of wrong passwords, which a try
+    /// leaves off by one at most.
     ///
     /// # Errors
     ///
-    /// Why it could not be read.
+    /// Why one that cannot be read could not be set aside.
     pub(super) fn read(&self) -> Result<Option<Noted>, String> {
-        self.kept.read()
+        match self.kept.read() {
+            Err(_) => self.kept.set_aside().map(|_| None),
+            read => read,
+        }
     }
 
     /// Keep `noted` in place of what is kept.

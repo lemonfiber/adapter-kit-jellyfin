@@ -12,6 +12,7 @@ pub mod log;
 pub mod opening;
 pub mod playing;
 pub mod recounting;
+mod refused;
 mod sessions;
 
 #[cfg(test)]

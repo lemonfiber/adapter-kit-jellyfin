@@ -1,13 +1,15 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use lemonfiber_contract::adapter::{KEY_FILE, UPSTREAM_FILE};
 use lemonfiber_fixtures::http::{Answer, Fake};
+use lemonfiber_fixtures::scratch::Scratch;
 use lemonfiber_ports::http::{Http, Method, Request, Response, Unreachable};
 use lemonfiber_ports::media::Kind;
 use lemonfiber_ports::service::Failure;
 
 use super::{item_type, moment, Server, ADAPTER_DEVICE, PUBLIC_INFO, SIGN_IN};
-use crate::credential::{Credential, Holding};
+use crate::credential::{Credential, Holding, Upstream};
 use crate::testing::{administrator, header, server, Spoken, BASE, SIGNED_IN, SIGNED_IN_AGAIN};
 
 struct Nothing;
@@ -360,4 +362,86 @@ fn a_moment_is_read_where_it_names_an_instant_after_the_server_s_never() {
 fn each_kind_is_filed_under_its_item_type() {
     assert_eq!(item_type(Kind::Tv), "Series");
     assert_eq!(item_type(Kind::Movies), "Movie");
+}
+
+/// A client whose credential lemonfiber writes into a directory, and that directory.
+fn written(name: &str, fake: &Arc<Fake>) -> (Scratch, Server<Spoken>) {
+    let dir = Scratch::new(name);
+    let _ = std::fs::write(dir.path().join(KEY_FILE), "a-key");
+    holds(&dir, "first-choice");
+    let held = Arc::new(Upstream::in_directory(dir.path()));
+    let client = Server::new(Arc::clone(fake) as _, BASE, held);
+    (dir, client)
+}
+
+fn holds(dir: &Scratch, password: &str) {
+    let held = serde_json::json!({ "username": "admin", "password": password });
+    let _ = std::fs::write(dir.path().join(UPSTREAM_FILE), held.to_string());
+}
+
+async fn asked(client: &Server<Spoken>) -> Result<u16, Failure> {
+    client
+        .as_admin(Method::Get, "/Users", None)
+        .await
+        .map(|response| response.status)
+}
+
+#[tokio::test]
+async fn a_refused_password_is_sent_once_however_often_the_server_is_asked() {
+    let fake = Fake::in_turn(vec![
+        Answer::reply(401, ""),
+        Answer::reply(200, SIGNED_IN),
+        Answer::reply(200, "[]"),
+    ]);
+    let (dir, client) = written("client-refused", &fake);
+    for _ in 0..20 {
+        assert!(matches!(
+            asked(&client).await,
+            Err(Failure::Unauthorised { service }) if service == "spoken"
+        ));
+    }
+    assert_eq!(fake.requests().len(), 1);
+
+    holds(&dir, "second-choice");
+
+    assert!(matches!(asked(&client).await, Ok(200)));
+}
+
+#[tokio::test]
+async fn a_server_that_did_not_answer_is_asked_again() {
+    let fake = Fake::in_turn(vec![
+        Answer::unreached("refused"),
+        Answer::reply(200, SIGNED_IN),
+        Answer::reply(200, "[]"),
+    ]);
+    let (_dir, client) = written("client-unreached", &fake);
+    assert!(matches!(
+        asked(&client).await,
+        Err(Failure::Unavailable { .. })
+    ));
+    assert!(matches!(asked(&client).await, Ok(200)));
+}
+
+#[tokio::test]
+async fn a_password_the_server_takes_after_all_is_sent_again() {
+    for proven in [true, false] {
+        let mut answers = vec![Answer::reply(401, ""), Answer::reply(200, SIGNED_IN)];
+        if proven {
+            answers.push(Answer::reply(200, SIGNED_IN_AGAIN));
+        }
+        answers.push(Answer::reply(200, "[]"));
+        let fake = Fake::in_turn(answers);
+        let (_dir, client) = written("client-taken", &fake);
+        assert!(asked(&client).await.is_err());
+        if proven {
+            let held = Credential {
+                username: "admin".to_owned(),
+                password: "first-choice".to_owned(),
+            };
+            assert!(client.signed_in(&held, "a-device").await.is_ok());
+        } else {
+            client.try_again();
+        }
+        assert!(matches!(asked(&client).await, Ok(200)));
+    }
 }

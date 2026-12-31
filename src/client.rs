@@ -198,7 +198,8 @@ impl<D: Dialect> Server<D> {
 
     /// The session held for `credential`, or the one a sign-in opens where none is held but
     /// the one `refused` names. Only one caller signs in at a time, since a server that takes
-    /// a second sign-in from one device ends the session of the first.
+    /// a second sign-in from one device ends the session of the first. A credential the server
+    /// refused lately is not sent, and answered as refused.
     async fn session(
         &self,
         credential: &Credential,
@@ -210,7 +211,16 @@ impl<D: Dialect> Server<D> {
                 return Ok(held);
             }
         }
-        let session = self.signed_in(credential, ADAPTER_DEVICE).await?;
+        if self.held.is_refused_lately(credential) {
+            return Err(Failure::Unauthorised {
+                service: D::SERVICE.to_owned(),
+            });
+        }
+        let signed = self.signed_in(credential, ADAPTER_DEVICE).await;
+        if matches!(signed, Err(Failure::Unauthorised { .. })) {
+            self.held.refused(credential);
+        }
+        let session = signed?;
         self.sessions.keep(credential, &session);
         Ok(session)
     }
@@ -262,10 +272,19 @@ impl<D: Dialect> Server<D> {
                 D::NAME
             )));
         }
+        if self.held.credential().is_ok_and(|held| held == *credential) {
+            self.held.accepted();
+        }
         Ok(Opened {
             token: session.access_token,
             user: session.user.id,
         })
+    }
+
+    /// Send the credential held again at the next request, though the server refused it lately:
+    /// for whoever just made the account it opens.
+    pub fn try_again(&self) {
+        self.held.accepted();
     }
 
     /// The id of the server the credential is for, where lemonfiber does not run that server.
