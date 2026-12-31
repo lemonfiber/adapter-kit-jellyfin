@@ -331,7 +331,7 @@ async fn what_somebody_else_types_meanwhile_stays_counted() {
         let (client, held, notes, _kept) = house("opening-between", counting);
         assert!(client.opens_without_password("bea", &notes).await.is_ok());
         assert_eq!(now(&held), (count, false));
-        assert_eq!(notes.read(), Ok(None));
+        assert_eq!(notes.read().ok(), Some(None));
     }
 }
 
@@ -370,7 +370,7 @@ async fn an_account_is_read_again_before_its_count_is_lowered() {
     assert_eq!(told.ok(), Some(Opening::Untried { because }));
     assert_eq!(now(&held), (5, true));
     assert_eq!(held.lock().unwrap_or_else(PoisonError::into_inner).tried, 0);
-    assert_eq!(notes.read(), Ok(None));
+    assert_eq!(notes.read().ok(), Some(None));
 
     let counting = Counting {
         before: (2, -2),
@@ -406,7 +406,7 @@ async fn a_session_a_try_opens_is_ended_or_said_to_stay_open() {
             assert_eq!(told.is_ok(), ends, "{told:?}");
             assert!(!said.unwrap_or_default().contains("hers"));
             assert_eq!(now(&held), (2, false));
-            assert_eq!(notes.read(), Ok(None));
+            assert_eq!(notes.read().ok(), Some(None));
         }
 
         let held = held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -499,10 +499,10 @@ async fn an_account_shut_meanwhile_is_left_as_it_is() {
     assert!(back.is_ok());
     assert_eq!(now(&held), (5, true));
 
-    assert_eq!(notes.write(&stood), Ok(()));
+    assert_eq!(notes.write(&stood).ok(), Some(()));
     assert_eq!(client.settled(&notes).await, Ok(()));
     assert_eq!(now(&held), (5, true));
-    assert_eq!(notes.read(), Ok(None));
+    assert_eq!(notes.read().ok(), Some(None));
 }
 
 /// An account that is gone by the time its count is put back is left at that.
@@ -592,11 +592,11 @@ async fn nobody_is_tried_without_a_note() {
         id: "ada".to_owned(),
         count: 2,
     };
-    assert_eq!(notes.write(&stood), Ok(()));
-    assert_eq!(notes.forget("bea"), Ok(()));
-    assert_eq!(notes.read(), Ok(Some(stood)));
+    assert_eq!(notes.write(&stood).ok(), Some(()));
+    assert_eq!(notes.forget("bea").ok(), Some(()));
+    assert_eq!(notes.read().ok(), Some(Some(stood)));
     assert_eq!(client.settled(&notes).await, Ok(()));
-    assert_eq!(notes.read(), Ok(None));
+    assert_eq!(notes.read().ok(), Some(None));
 
     let aside = kept.join(format!("{TRIED_FILE}.unread"));
     assert!(std::fs::create_dir(&aside).is_ok());
